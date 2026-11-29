@@ -287,6 +287,7 @@ namespace AchievementTracker
             }
             catch (Exception ex)
             {
+                result.Failed++;
                 result.Problems.Add(ex.Message);
             }
 
@@ -312,12 +313,13 @@ namespace AchievementTracker
             if (existing.Count == 0) return "";
 
             Directory.CreateDirectory(SafetyFolder);
-            string safetyPath = Path.Combine(SafetyFolder, "before_restore_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip");
-            using (ZipArchive safety = ZipFile.Open(safetyPath, ZipArchiveMode.Create))
+            string safetyPath = Path.Combine(SafetyFolder, "before_restore_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + "_" + Guid.NewGuid().ToString("N") + ".zip");
+            string temporaryPath = safetyPath + ".tmp";
+            try
             {
-                foreach (string file in existing)
+                using (ZipArchive safety = ZipFile.Open(temporaryPath, ZipArchiveMode.Create))
                 {
-                    try
+                    foreach (string file in existing)
                     {
                         string entryName = "files/" + file.Replace(":", "").Replace('\\', '/').TrimStart('/');
                         ZipArchiveEntry entry = safety.CreateEntry(entryName, CompressionLevel.Fastest);
@@ -327,17 +329,30 @@ namespace AchievementTracker
                             input.CopyTo(output);
                         }
                     }
-                    catch { }
+                    ZipArchiveEntry note = safety.CreateEntry("README.txt");
+                    using (StreamWriter writer = new StreamWriter(note.Open(), new UTF8Encoding(false)))
+                    {
+                        writer.WriteLine("Safety copy made by Achievement Tracker before a restore on " + DateTime.Now.ToString("d MMM yyyy, HH:mm") + ".");
+                        writer.WriteLine("It holds the files that the restore replaced. Inside \"files\", the folders follow the original paths (the drive letter is the first folder).");
+                        writer.WriteLine("To undo the restore, copy them back to where they came from.");
+                    }
                 }
-                ZipArchiveEntry note = safety.CreateEntry("README.txt");
-                using (StreamWriter writer = new StreamWriter(note.Open(), new UTF8Encoding(false)))
-                {
-                    writer.WriteLine("Safety copy made by Achievement Tracker before a restore on " + DateTime.Now.ToString("d MMM yyyy, HH:mm") + ".");
-                    writer.WriteLine("It holds the files that the restore replaced. Inside \"files\", the folders follow the original paths (the drive letter is the first folder).");
-                    writer.WriteLine("To undo the restore, copy them back to where they came from.");
-                }
+
+                File.Move(temporaryPath, safetyPath);
+                return safetyPath;
             }
-            return safetyPath;
+            catch
+            {
+                try
+                {
+                    if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+                }
+                catch (Exception cleanupException) when (cleanupException is IOException || cleanupException is UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceError("Could not remove incomplete restore safety copy: " + cleanupException.Message);
+                }
+                throw;
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ namespace AchievementTracker
     {
         public string SteamApiKey { get; set; } = "";
         public bool DesktopPopup { get; set; } = true;   // popup window drawn on your screen
+        public bool NativeWindowsNotifications { get; set; }
         public bool ObsOverlay { get; set; } = true;     // local web page for an OBS Browser Source
         public bool ProgressNotifications { get; set; } = true;
         public string PopupStyle { get; set; } = "classic";

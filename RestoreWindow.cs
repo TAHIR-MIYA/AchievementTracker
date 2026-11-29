@@ -13,6 +13,8 @@ namespace AchievementTracker
     public class RestoreWindow : Form
     {
         private readonly MainWindow owner;
+        private readonly string? achievementAppIdFilter;
+        private readonly string? achievementFileFilter;
         private List<BackupFileInfo> backups = new List<BackupFileInfo>();
         private List<RestoreGroup> groups = new List<RestoreGroup>();
         private string? selectedZip;
@@ -24,9 +26,11 @@ namespace AchievementTracker
         private Label resultLabel = null!;
         private FlatButton restoreButton = null!;
 
-        public RestoreWindow(MainWindow owner)
+        public RestoreWindow(MainWindow owner, string? achievementAppIdFilter = null, string? achievementFileFilter = null)
         {
             this.owner = owner;
+            this.achievementAppIdFilter = achievementAppIdFilter;
+            this.achievementFileFilter = achievementFileFilter == null ? null : Path.GetFullPath(achievementFileFilter);
 
             Text = "Restore from a backup";
             ClientSize = new Size(780, 660);
@@ -239,16 +243,40 @@ namespace AchievementTracker
             resultLabel.Text = "";
             List<RestoreGroup>? plan = RestoreService.LoadPlan(zipPath, owner.GetTrackedGames(), out string error);
 
-            groups = plan ?? new List<RestoreGroup>();
             if (plan == null)
             {
+                groups = new List<RestoreGroup>();
                 planMessage.Text = error;
                 planMessage.ForeColor = Theme.Danger;
             }
             else
             {
-                planMessage.Text = "Tick what you want back. Nothing changes until you press Restore.";
-                planMessage.ForeColor = Theme.Muted;
+                groups = plan;
+                if (achievementFileFilter != null)
+                {
+                    groups = plan
+                        .Where(group => group.Item.Kind == "achievement" &&
+                                        string.Equals(group.Item.AppId, achievementAppIdFilter, StringComparison.OrdinalIgnoreCase))
+                        .Select(group =>
+                        {
+                            group.Files = group.Files
+                                .Where(file => string.Equals(file.Target, achievementFileFilter, StringComparison.OrdinalIgnoreCase))
+                                .ToList();
+                            group.Checked = true;
+                            return group;
+                        })
+                        .Where(group => group.Files.Count > 0)
+                        .ToList();
+                    planMessage.Text = groups.Count > 0
+                        ? "Only the selected achievement file is included. Nothing changes until you press Restore."
+                        : "This backup does not contain a copy of the selected achievement file.";
+                    planMessage.ForeColor = groups.Count > 0 ? Theme.Muted : Theme.Danger;
+                }
+                else
+                {
+                    planMessage.Text = "Tick what you want back. Nothing changes until you press Restore.";
+                    planMessage.ForeColor = Theme.Muted;
+                }
             }
 
             groupList.BeginUpdate();

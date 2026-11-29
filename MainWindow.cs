@@ -121,6 +121,7 @@ namespace AchievementTracker
         private Label detailId = null!;
         private FlatButton viewButton = null!;
         private FlatButton removeButton = null!;
+        private FlatButton healthButton = null!;
         private FlatButton notificationSettingsButton = null!;
         private Label savesCaption = null!;
         private Label savesStatus = null!;
@@ -633,6 +634,15 @@ namespace AchievementTracker
             removeButton = new FlatButton { Text = "Remove from tracker", Kind = ButtonKind.DangerGhost, Height = 36 };
             removeButton.Click += (s, e) => RemoveSelected();
 
+            healthButton = new FlatButton { Text = "Check game health", Kind = ButtonKind.Secondary, Height = 36 };
+            healthButton.Click += (s, e) =>
+            {
+                TrackedGame? selected = SelectedGame;
+                if (selected == null) return;
+                using (GameHealthWindow window = new GameHealthWindow(this, selected))
+                    window.ShowDialog(this);
+            };
+
             notificationSettingsButton = new FlatButton { Text = "Notification settings", Kind = ButtonKind.Secondary, Height = 36 };
             notificationSettingsButton.Click += (s, e) =>
             {
@@ -673,6 +683,7 @@ namespace AchievementTracker
             card.Controls.Add(detailId);
             card.Controls.Add(viewButton);
             card.Controls.Add(removeButton);
+            card.Controls.Add(healthButton);
             card.Controls.Add(notificationSettingsButton);
             card.Controls.Add(savesCaption);
             card.Controls.Add(savesStatus);
@@ -689,12 +700,13 @@ namespace AchievementTracker
                 detailId.SetBounds(160, 50, Math.Max(10, w - 140), 20);
                 viewButton.SetBounds(20, 92, w, 36);
                 removeButton.SetBounds(20, 134, w, 36);
-                notificationSettingsButton.SetBounds(20, 176, w, 36);
-                savesCaption.Location = new Point(20, 224);
-                savesStatus.SetBounds(20, 244, w, 32);
-                findSavesButton.SetBounds(20, 282, 104, 34);
-                addFolderButton.SetBounds(132, 282, 104, 34);
-                clearFoldersButton.SetBounds(244, 282, 64, 34);
+                healthButton.SetBounds(20, 176, w, 36);
+                notificationSettingsButton.SetBounds(20, 218, w, 36);
+                savesCaption.Location = new Point(20, 266);
+                savesStatus.SetBounds(20, 286, w, 32);
+                findSavesButton.SetBounds(20, 324, 104, 34);
+                addFolderButton.SetBounds(132, 324, 104, 34);
+                clearFoldersButton.SetBounds(244, 324, 64, 34);
             };
             return card;
         }
@@ -798,6 +810,7 @@ namespace AchievementTracker
             detailId.Visible = has;
             viewButton.Visible = has;
             removeButton.Visible = has;
+            healthButton.Visible = has;
             notificationSettingsButton.Visible = has;
             savesCaption.Visible = has;
             savesStatus.Visible = has;
@@ -1481,6 +1494,15 @@ namespace AchievementTracker
                 UpdateStatus();
             };
 
+            Label windowsNotificationLabel = MakeLabel("Windows notification", Theme.Body, Theme.Text, Theme.Surface);
+            Label windowsNotificationHint = MakeLabel("Use the native taskbar notification; turn off Desktop popup to use it alone", Theme.Small, Theme.Muted, Theme.Surface);
+            ToggleSwitch windowsNotificationToggle = new ToggleSwitch { Checked = settings.NativeWindowsNotifications };
+            windowsNotificationToggle.CheckedChanged += (s, e) =>
+            {
+                AppSettings.Current.NativeWindowsNotifications = windowsNotificationToggle.Checked;
+                AppSettings.Save();
+            };
+
             // Where the popup appears (also used by the OBS overlay)
             string[] positionValues = { "top-left", "top-right", "bottom-left", "bottom-right" };
             Label positionLabel = MakeLabel("Position", Theme.Body, Theme.Text, Theme.Surface);
@@ -1560,6 +1582,9 @@ namespace AchievementTracker
             card.Controls.Add(obsLabel);
             card.Controls.Add(obsHint);
             card.Controls.Add(obsToggle);
+            card.Controls.Add(windowsNotificationLabel);
+            card.Controls.Add(windowsNotificationHint);
+            card.Controls.Add(windowsNotificationToggle);
             card.Controls.Add(positionLabel);
             card.Controls.Add(positionPicker);
             card.Controls.Add(durationLabel);
@@ -1584,29 +1609,33 @@ namespace AchievementTracker
                 desktopHint.Location = new Point(20, 76);
                 desktopToggle.Location = new Point(card.Width - 20 - desktopToggle.Width, 58);
 
-                obsLabel.Location = new Point(20, 108);
-                obsHint.Location = new Point(20, 130);
-                obsToggle.Location = new Point(card.Width - 20 - obsToggle.Width, 112);
+                obsLabel.Location = new Point(20, 102);
+                obsHint.Location = new Point(20, 124);
+                obsToggle.Location = new Point(card.Width - 20 - obsToggle.Width, 106);
 
-                positionLabel.Location = new Point(20, 168);
-                positionPicker.SetBounds(20, 192, w, 38);
+                windowsNotificationLabel.Location = new Point(20, 150);
+                windowsNotificationHint.Location = new Point(20, 172);
+                windowsNotificationToggle.Location = new Point(card.Width - 20 - windowsNotificationToggle.Width, 154);
 
-                durationLabel.Location = new Point(20, 244);
-                durationPicker.SetBounds(20, 268, w, 38);
+                positionLabel.Location = new Point(20, 204);
+                positionPicker.SetBounds(20, 228, w, 38);
 
-                volLabel.Location = new Point(20, 322);
-                volValue.SetBounds(card.Width - 20 - 60, 322, 60, 22);
-                volumeSlider.SetBounds(20, 348, w, 28);
+                durationLabel.Location = new Point(20, 280);
+                durationPicker.SetBounds(20, 304, w, 38);
 
-                progressLabel.Location = new Point(20, 386);
-                progressHint.Location = new Point(20, 408);
-                progressToggle.Location = new Point(card.Width - 20 - progressToggle.Width, 394);
+                volLabel.Location = new Point(20, 356);
+                volValue.SetBounds(card.Width - 20 - 60, 356, 60, 22);
+                volumeSlider.SetBounds(20, 382, w, 28);
 
-                styleLabel.Location = new Point(20, 444);
-                stylePicker.SetBounds(20, 468, w, 38);
+                progressLabel.Location = new Point(20, 420);
+                progressHint.Location = new Point(20, 442);
+                progressToggle.Location = new Point(card.Width - 20 - progressToggle.Width, 428);
 
-                testButton.SetBounds(20, 520, 120, 38);
-                copyButton.SetBounds(148, 520, 140, 38);
+                styleLabel.Location = new Point(20, 478);
+                stylePicker.SetBounds(20, 502, w, 38);
+
+                testButton.SetBounds(20, 554, 120, 38);
+                copyButton.SetBounds(148, 554, 140, 38);
             };
             return card;
         }

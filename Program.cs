@@ -830,6 +830,31 @@ namespace AchievementTracker
             data.Style ??= settings.PopupStyle;
             if (settings.ObsOverlay) OverlayServer.Broadcast(data);   // browser source (OBS)
             if (settings.DesktopPopup) popupQueue.Add(data);          // on-screen popup
+            if (settings.NativeWindowsNotifications) ShowWindowsNotification(data);
+        }
+
+        static void ShowWindowsNotification(PopupData data)
+        {
+            if (uiMarshal == null || uiMarshal.IsDisposed || trayIcon == null) return;
+
+            Action show = () =>
+            {
+                if (trayIcon == null || !trayIcon.Visible) return;
+                trayIcon.BalloonTipTitle = string.IsNullOrWhiteSpace(data.Header) ? "Achievement unlocked" : data.Header;
+                trayIcon.BalloonTipText = data.Name;
+                trayIcon.BalloonTipIcon = ToolTipIcon.Info;
+                trayIcon.ShowBalloonTip(5000);
+            };
+
+            try
+            {
+                if (uiMarshal.InvokeRequired) uiMarshal.BeginInvoke(show);
+                else show();
+            }
+            catch (InvalidOperationException ex)
+            {
+                System.Diagnostics.Trace.TraceError("Could not display Windows notification: " + ex.Message);
+            }
         }
 
         static void ShowPopup(string achievementName, string iconUrl, double? percent = null, string? appId = null)
