@@ -106,6 +106,8 @@ namespace AchievementTracker
 
         // Library page
         private RowListBox gameList = null!;
+        private FlowLayoutPanel gameGrid = null!;
+        private readonly List<LibraryGameTile> gameTiles = new List<LibraryGameTile>();
         private Label emptyLabel = null!;
         private Label gameCountLabel = null!;
         private ModernTextBox gameSearchInput = null!;
@@ -138,7 +140,7 @@ namespace AchievementTracker
         public MainWindow()
         {
             Text = "Achievement Tracker";
-            ClientSize = new Size(980, 620);
+            ClientSize = new Size(1080, 680);
             MinimumSize = new Size(960, 660);
             BackColor = Theme.Base;
             ForeColor = Theme.Text;
@@ -183,7 +185,7 @@ namespace AchievementTracker
                 // after an unlock, or when the achievement names finish downloading
                 try
                 {
-                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameList.Invalidate(); UpdateDetail(); }));
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
                 }
                 catch { }
             };
@@ -441,19 +443,31 @@ namespace AchievementTracker
 
             // ---- Left: your games
             CardPanel listCard = NewCard();
-            Label listTitle = MakeLabel("Your games", Theme.Heading, Theme.Text, Theme.Surface);
+            Label listTitle = MakeLabel("Your library", Theme.Heading, Theme.Text, Theme.Surface);
             gameCountLabel = MakeLabel("", Theme.Small, Theme.Muted, Theme.Surface);
             gameSearchInput = new ModernTextBox { PlaceholderText = "Search games by name or App ID" };
             gameSearchInput.Inner.TextChanged += (s, e) => RefreshGameListUI();
 
-            gameList = new RowListBox { ItemHeight = 64 };
-            gameList.DrawItem += GameList_DrawItem;
-            gameList.SelectedIndexChanged += (s, e) => UpdateDetail();
-            gameList.DoubleClick += (s, e) => OpenDetails();
+            gameList = new RowListBox { ItemHeight = 64, Visible = false, TabStop = false };
+            gameList.SelectedIndexChanged += (s, e) =>
+            {
+                UpdateGameTileSelection();
+                UpdateDetail();
+            };
+
+            gameGrid = new FlowLayoutPanel
+            {
+                AutoScroll = true,
+                BackColor = Theme.Surface,
+                FlowDirection = FlowDirection.LeftToRight,
+                Padding = new Padding(6),
+                WrapContents = true
+            };
+            gameGrid.Resize += (s, e) => ResizeGameTiles();
 
             emptyLabel = new Label
             {
-                Text = "No games yet.\nAdd one on the right, or pick the game's .exe and the App ID is found for you.",
+                Text = "Your library is empty.\nAdd a game on the right, or detect it from its .exe.",
                 Font = Theme.Body,
                 ForeColor = Theme.Muted,
                 BackColor = Theme.Surface,
@@ -463,6 +477,7 @@ namespace AchievementTracker
             listCard.Controls.Add(listTitle);
             listCard.Controls.Add(gameCountLabel);
             listCard.Controls.Add(gameSearchInput);
+            listCard.Controls.Add(gameGrid);
             listCard.Controls.Add(gameList);
             listCard.Controls.Add(emptyLabel);
             emptyLabel.BringToFront();
@@ -473,8 +488,10 @@ namespace AchievementTracker
                 gameCountLabel.Width = 100;
                 gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
                 gameSearchInput.SetBounds(14, 48, listCard.Width - 28, 38);
-                gameList.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
+                gameGrid.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
+                gameList.SetBounds(0, 0, 1, 1);
                 emptyLabel.SetBounds(30, 96, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 106));
+                ResizeGameTiles();
             };
 
             // ---- Right column: add card + selected-game card
@@ -604,7 +621,7 @@ namespace AchievementTracker
                     {
                         BeginInvoke(new Action(() =>
                         {
-                            gameList.Invalidate();
+                            gameGrid.Invalidate(true);
                             if (SelectedGame == game) UpdateDetail();
                         }));
                     }
@@ -831,63 +848,194 @@ namespace AchievementTracker
             }
         }
 
-        private void GameList_DrawItem(object? sender, DrawItemEventArgs e)
+        private sealed class LibraryGameTile : Control
         {
-            if (e.Index < 0 || e.Index >= gameList.Items.Count) return;
-            TrackedGame? game = gameList.Items[e.Index] as TrackedGame;
-            if (game == null) return;
+            private bool hovered;
+            private bool selected;
 
-            Graphics g = e.Graphics;
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-            bool hover = gameList.HoverIndex == e.Index;
-            Rectangle r = new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 3, e.Bounds.Width - 4, e.Bounds.Height - 6);
+            public TrackedGame Game { get; }
 
-            using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(r, 12f))
+            public bool Selected
             {
-                if (selected || hover)
+                get => selected;
+                set
                 {
-                    using (SolidBrush fill = new SolidBrush(selected ? Theme.Hover : Theme.Raised)) g.FillPath(fill, path);
-                }
-                if (selected)
-                {
-                    using (Pen pen = new Pen(Theme.Accent, 1.5f)) g.DrawPath(pen, path);
+                    if (selected == value) return;
+                    selected = value;
+                    Invalidate();
                 }
             }
 
-            Theme.DrawCover(g, new Rectangle(r.X + 10, r.Y + (r.Height - 42) / 2, 90, 42), game.Cover, game.Name, game.AppId, 8f);
-
-            int textWidth = r.Width - 126;
-            if (Program.GetProgress(game.AppId, out int unlockedCount, out int totalCount))
+            public LibraryGameTile(TrackedGame game)
             {
-                bool complete = unlockedCount >= totalCount;
-                int percent = complete ? 100 : (int)Math.Floor(unlockedCount * 100.0 / totalCount);   // never show 100% before it is done
-                Color progressColor = complete ? Theme.Good : Theme.Accent;
+                Game = game;
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                         ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                         ControlStyles.Selectable | ControlStyles.StandardClick |
+                         ControlStyles.StandardDoubleClick, true);
+                Size = new Size(260, 192);
+                Margin = new Padding(6);
+                Cursor = Cursors.Hand;
+                TabStop = true;
+                AccessibleName = game.Name;
+                AccessibleDescription = "Select " + game.Name + " to see its achievements and game health.";
+                AccessibleRole = AccessibleRole.ListItem;
+            }
 
-                Theme.DrawText(g, game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(r.X + 114, r.Y + 8, textWidth - 56, 22));
-                Theme.DrawText(g, percent + "%", Theme.BodyStrong, complete ? Theme.Good : Theme.TextDim, new Rectangle(r.Right - 16 - 52, r.Y + 8, 52, 22), TextFormatFlags.Right);
-                Theme.DrawText(g, unlockedCount + " of " + totalCount + " unlocked", Theme.Small, Theme.Muted, new Rectangle(r.X + 114, r.Y + 28, textWidth, 16));
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                hovered = true;
+                Invalidate();
+                base.OnMouseEnter(e);
+            }
 
-                RectangleF track = new RectangleF(r.X + 114, r.Bottom - 14, textWidth, 5);
-                using (System.Drawing.Drawing2D.GraphicsPath trackPath = Theme.RoundedRect(track, 2.5f))
-                using (SolidBrush trackBrush = new SolidBrush(Theme.Hover))
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                hovered = false;
+                Invalidate();
+                base.OnMouseLeave(e);
+            }
+
+            protected override void OnGotFocus(EventArgs e)
+            {
+                Invalidate();
+                base.OnGotFocus(e);
+            }
+
+            protected override void OnLostFocus(EventArgs e)
+            {
+                Invalidate();
+                base.OnLostFocus(e);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) Focus();
+                base.OnMouseDown(e);
+            }
+
+            protected override void OnKeyUp(KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
                 {
-                    g.FillPath(trackBrush, trackPath);
+                    OnClick(EventArgs.Empty);
+                    e.Handled = true;
                 }
-                if (unlockedCount > 0)
+                base.OnKeyUp(e);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.Clear(Theme.Surface);
+                Theme.Smooth(g);
+
+                Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
+                using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
+                using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
+                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : Theme.Border, selected ? 2f : 1f))
                 {
-                    RectangleF fillRect = new RectangleF(track.X, track.Y, Math.Max(5f, track.Width * unlockedCount / totalCount), track.Height);
-                    using (System.Drawing.Drawing2D.GraphicsPath fillPath = Theme.RoundedRect(fillRect, 2.5f))
-                    using (SolidBrush fillBrush = new SolidBrush(progressColor))
+                    g.FillPath(fill, path);
+                    g.DrawPath(border, path);
+                }
+
+                int coverHeight = Math.Min(112, Math.Max(86, (int)((Width - 16) * 0.4f)));
+                Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
+                Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
+
+                int textY = cover.Bottom + 8;
+                bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
+                if (hasProgress)
+                {
+                    bool complete = unlocked >= total;
+                    int percent = complete ? 100 : (int)Math.Floor(unlocked * 100.0 / total);
+                    Color progressColor = complete ? Theme.Good : Theme.Accent;
+                    Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
+                    Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
+                        new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
+                    Theme.DrawText(g, unlocked + " of " + total + " achievements", Theme.Small, Theme.Muted,
+                        new Rectangle(12, textY + 22, Width - 24, 16));
+
+                    RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
+                    using (System.Drawing.Drawing2D.GraphicsPath trackPath = Theme.RoundedRect(track, 2f))
+                    using (SolidBrush trackBrush = new SolidBrush(Theme.Border))
+                        g.FillPath(trackBrush, trackPath);
+                    if (unlocked > 0)
                     {
-                        g.FillPath(fillBrush, fillPath);
+                        RectangleF fillRect = new RectangleF(track.X, track.Y,
+                            Math.Max(4f, track.Width * Math.Min(unlocked, total) / total), track.Height);
+                        using (System.Drawing.Drawing2D.GraphicsPath fillPath = Theme.RoundedRect(fillRect, 2f))
+                        using (SolidBrush fillBrush = new SolidBrush(progressColor))
+                            g.FillPath(fillBrush, fillPath);
                     }
                 }
+                else
+                {
+                    Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Width - 24, 20));
+                    Theme.DrawText(g, "App ID " + Game.AppId, Theme.Small, Theme.Muted,
+                        new Rectangle(12, textY + 22, Width - 24, 16));
+                }
+
+                if (Focused && ShowFocusCues)
+                {
+                    using (System.Drawing.Drawing2D.GraphicsPath focusPath = Theme.RoundedRect(new Rectangle(4, 4, Width - 9, Height - 9), 10f))
+                    using (Pen focusPen = new Pen(Theme.AccentHover, 1f))
+                        g.DrawPath(focusPen, focusPath);
+                }
             }
-            else
+        }
+
+        private void RefreshGameTiles(List<TrackedGame> visibleGames)
+        {
+            gameGrid.SuspendLayout();
+            foreach (LibraryGameTile tile in gameTiles)
             {
-                Theme.DrawText(g, game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(r.X + 114, r.Y + 10, textWidth, 22));
-                Theme.DrawText(g, "App ID " + game.AppId, Theme.Small, Theme.Muted, new Rectangle(r.X + 114, r.Y + 32, textWidth, 18));
+                gameGrid.Controls.Remove(tile);
+                tile.Dispose();
             }
+            gameTiles.Clear();
+
+            for (int i = 0; i < visibleGames.Count; i++)
+            {
+                int index = i;
+                LibraryGameTile tile = new LibraryGameTile(visibleGames[i]);
+                tile.Click += (s, e) => gameList.SelectedIndex = index;
+                tile.DoubleClick += (s, e) =>
+                {
+                    gameList.SelectedIndex = index;
+                    OpenDetails();
+                };
+                gameTiles.Add(tile);
+                gameGrid.Controls.Add(tile);
+            }
+
+            gameGrid.ResumeLayout(true);
+            ResizeGameTiles();
+            UpdateGameTileSelection();
+        }
+
+        private void ResizeGameTiles()
+        {
+            if (gameGrid == null || gameGrid.IsDisposed) return;
+
+            const int tileMargin = 6;
+            const int minimumTileWidth = 250;
+            int availableWidth = Math.Max(1, gameGrid.ClientSize.Width - gameGrid.Padding.Horizontal);
+            int columns = Math.Max(1, (availableWidth + tileMargin * 2) / (minimumTileWidth + tileMargin * 2));
+            int tileWidth = Math.Max(210, (availableWidth - columns * tileMargin * 2) / columns);
+            foreach (LibraryGameTile tile in gameTiles)
+            {
+                tile.Width = tileWidth;
+                tile.Height = 192;
+            }
+        }
+
+        private void UpdateGameTileSelection()
+        {
+            if (gameTiles == null) return;
+            TrackedGame? selected = SelectedGame;
+            foreach (LibraryGameTile tile in gameTiles)
+                tile.Selected = ReferenceEquals(tile.Game, selected);
         }
 
         private void RefreshGameListUI(string? selectAppId = null)
@@ -909,8 +1057,8 @@ namespace AchievementTracker
                 ? games.Count + (games.Count == 1 ? " game" : " games")
                 : visibleGames.Count + " of " + games.Count + " games";
             emptyLabel.Text = games.Count == 0
-                ? "No games yet.\nAdd one on the right, or pick the game's .exe and the App ID is found for you."
-                : "No games match \"" + search + "\".";
+                ? "Your library is empty.\nAdd a game on the right, or detect it from its .exe."
+                : "No games match \"" + search + "\".\nTry another name or App ID.";
             emptyLabel.Visible = visibleGames.Count == 0;
             subtitleLabel.Text = games.Count == 0 ? "No games tracked yet"
                 : games.Count == 1 ? "Watching 1 game"
@@ -921,6 +1069,12 @@ namespace AchievementTracker
                 int idx = visibleGames.FindIndex(g => g.AppId == selectedAppId);
                 if (idx >= 0) gameList.SelectedIndex = idx;
             }
+            else if (visibleGames.Count > 0)
+            {
+                gameList.SelectedIndex = 0;
+            }
+
+            RefreshGameTiles(visibleGames);
             UpdateDetail();
         }
 

@@ -11,15 +11,15 @@ namespace AchievementTracker
     /// <summary>Colours, fonts and drawing helpers shared by every window.</summary>
     public static class Theme
     {
-        // Deep slate surfaces with one trophy-gold accent.
-        public static readonly Color Base = ColorTranslator.FromHtml("#12151C");
-        public static readonly Color Surface = ColorTranslator.FromHtml("#1A1F29");
-        public static readonly Color Raised = ColorTranslator.FromHtml("#232A37");
-        public static readonly Color Hover = ColorTranslator.FromHtml("#2A3242");
-        public static readonly Color Border = ColorTranslator.FromHtml("#2F3849");
-        public static readonly Color Text = ColorTranslator.FromHtml("#E8EBF1");
-        public static readonly Color TextDim = ColorTranslator.FromHtml("#B4BBCB");
-        public static readonly Color Muted = ColorTranslator.FromHtml("#8E97AB");
+        // Deep navy surfaces with a trophy-gold accent.
+        public static readonly Color Base = ColorTranslator.FromHtml("#101827");
+        public static readonly Color Surface = ColorTranslator.FromHtml("#172235");
+        public static readonly Color Raised = ColorTranslator.FromHtml("#1E2D43");
+        public static readonly Color Hover = ColorTranslator.FromHtml("#263954");
+        public static readonly Color Border = ColorTranslator.FromHtml("#30435D");
+        public static readonly Color Text = ColorTranslator.FromHtml("#E8EEF8");
+        public static readonly Color TextDim = ColorTranslator.FromHtml("#B8C5D8");
+        public static readonly Color Muted = ColorTranslator.FromHtml("#8798B2");
         public static readonly Color Accent = ColorTranslator.FromHtml("#F2B544");
         public static readonly Color AccentHover = ColorTranslator.FromHtml("#F7C56A");
         public static readonly Color OnAccent = ColorTranslator.FromHtml("#241A05");
