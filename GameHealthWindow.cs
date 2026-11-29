@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AchievementTracker
@@ -51,12 +53,12 @@ namespace AchievementTracker
             fileList.DrawItem += FileList_DrawItem;
             fileList.SelectedIndexChanged += (s, e) => UpdateRestoreButton();
 
-            Label safetyHint = MakeLabel("Restore uses a selected backup, asks before writing, and saves a safety copy first.", Theme.Small, Theme.Muted, 24, 450);
+            Label safetyHint = MakeLabel("Repair selects the newest valid backup, asks before writing, and saves a safety copy first.", Theme.Small, Theme.Muted, 24, 450);
             safetyHint.SetBounds(24, 450, 712, 20);
 
-            restoreButton = new FlatButton { Text = "Restore file from backup", Kind = ButtonKind.Primary, Enabled = false };
+            restoreButton = new FlatButton { Text = "Repair selected issue", Kind = ButtonKind.Primary, Enabled = false };
             restoreButton.SetBounds(340, 478, 194, 38);
-            restoreButton.Click += (s, e) => RestoreSelectedFile();
+            restoreButton.Click += async (s, e) => await RepairSelectedFileAsync();
 
             FlatButton rescanButton = new FlatButton { Text = "Rescan", Kind = ButtonKind.Secondary };
             rescanButton.SetBounds(544, 478, 92, 38);
@@ -80,6 +82,7 @@ namespace AchievementTracker
 
         private void RefreshReport()
         {
+            restoreButton.Text = "Repair selected issue";
             items = AchievementHealthService.Scan(game);
             fileList.BeginUpdate();
             fileList.Items.Clear();
@@ -114,14 +117,107 @@ namespace AchievementTracker
             restoreButton.Enabled = selected?.CanRestoreFromBackup == true;
         }
 
-        private void RestoreSelectedFile()
+        private async Task RepairSelectedFileAsync()
         {
             AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
             if (selected == null || !selected.CanRestoreFromBackup || selected.Path.Length == 0) return;
 
-            using (RestoreWindow window = new RestoreWindow(owner, game.AppId, selected.Path))
-                window.ShowDialog(this);
+            restoreButton.Enabled = false;
+            restoreButton.Text = "Finding backup...";
+            AchievementRepairCandidate? candidate;
+            try
+            {
+                candidate = await Task.Run(() => AchievementHealthService.FindLatestValidBackup(game, selected));
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                                       ex is System.Security.SecurityException || ex is InvalidOperationException)
+            {
+                MessageBox.Show(this, "Could not check the configured backups.\n\n" + ex.Message,
+                    "Game Health", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ResetRepairButton();
+                return;
+            }
+
+            if (IsDisposed) return;
+            if (candidate == null)
+            {
+                DialogResult browse = MessageBox.Show(this,
+                    "No valid copy of this exact file was found in the configured backup folder. Would you like to browse for another backup?",
+                    "No matching backup", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (browse == DialogResult.Yes)
+                {
+                    using (RestoreWindow window = new RestoreWindow(owner, game.AppId, selected.Path))
+                        window.ShowDialog(this);
+                    RefreshReport();
+                }
+                ResetRepairButton();
+                return;
+            }
+
+            if (!IsSameIssue(selected))
+            {
+                MessageBox.Show(this, "The file changed since the scan. No repair was made. Rescan the game and try again.",
+                    "Game Health", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                RefreshReport();
+                return;
+            }
+
+            string question = "Replace this achievement file?\n\n" + selected.Path + "\n\n" +
+                              "Backup: " + Path.GetFileName(candidate.BackupPath) + " (" +
+                              candidate.BackupTime.ToLocalTime().ToString("d MMM yyyy, HH:mm") + ")\n\n" +
+                              "Progress earned after this backup may be lost. Close the game first. " +
+                              "A safety copy of the current file will be made before replacing it.";
+            if (MessageBox.Show(this, question, "Repair achievement file", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                ResetRepairButton();
+                return;
+            }
+
+            if (!IsSameIssue(selected))
+            {
+                MessageBox.Show(this, "The file changed while you were confirming. No repair was made. Rescan the game and try again.",
+                    "Game Health", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                RefreshReport();
+                return;
+            }
+
+            restoreButton.Text = "Repairing...";
+            RestoreResult result = await Task.Run(() =>
+                RestoreService.Apply(candidate.BackupPath, new List<RestoreGroup> { candidate.Group }));
+            if (IsDisposed) return;
+
+            if (result.Failed > 0 || result.Restored != 1)
+            {
+                string problem = result.Problems.Count > 0 ? "\n\n" + result.Problems[0] : "";
+                MessageBox.Show(this, "The file was not repaired. " +
+                    (result.SafetyCopy.Length == 0 ? "No replacement was completed." : "Check the safety copy before trying again.") +
+                    problem, "Repair failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            else
+            {
+                string safetyCopy = result.SafetyCopy.Length > 0
+                    ? "Safety copy: " + result.SafetyCopy
+                    : "No existing file needed a safety copy.";
+                MessageBox.Show(this, "The achievement file was restored from the valid backup.\n\n" + safetyCopy,
+                    "Repair complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            ResetRepairButton();
             RefreshReport();
+        }
+
+        private void ResetRepairButton()
+        {
+            restoreButton.Text = "Repair selected issue";
+            UpdateRestoreButton();
+        }
+
+        private bool IsSameIssue(AchievementHealthItem original)
+        {
+            AchievementHealthItem? current = AchievementHealthService.Scan(game)
+                .FirstOrDefault(item => string.Equals(item.Path, original.Path, StringComparison.OrdinalIgnoreCase));
+            return current?.Severity == AchievementHealthSeverity.Error &&
+                   current.FileLength == original.FileLength &&
+                   current.FileLastWriteUtc == original.FileLastWriteUtc;
         }
 
         private void FileList_DrawItem(object? sender, DrawItemEventArgs e)

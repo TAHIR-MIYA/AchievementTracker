@@ -3,8 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="claude:viewport-fit-sides" content="cover">
 <title>Achievement Tracker — Download & Features</title>
+<meta name="description" content="A free, open-source Windows achievement tracker with real-time local file monitoring, popup styles, OBS overlay, backups, and support for popular emulator formats.">
+<meta name="theme-color" content="#0d0f14">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Achievement Tracker for Windows">
+<meta property="og:description" content="Celebrate achievements in real time with local file monitoring, flexible popups, OBS support, and safe backups.">
+<meta name="twitter:card" content="summary">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap">
@@ -13,6 +18,7 @@
   --bg: #0d0f14;
   --bg-elevated: #141821;
   --bg-card: #1a1f2e;
+  --header-bg: rgba(20, 24, 33, 0.9);
   --fg: #e8ebf2;
   --fg-muted: #8b93a7;
   --accent: #00d4aa;
@@ -42,11 +48,12 @@
     --bg: #f7f8fb;
     --bg-elevated: #ffffff;
     --bg-card: #ffffff;
+    --header-bg: rgba(255, 255, 255, 0.94);
     --fg: #1a1d24;
     --fg-muted: #5a6275;
-    --accent: #00a88a;
-    --accent-strong: #008f75;
-    --accent-dim: rgba(0, 168, 138, 0.12);
+    --accent: #00725d;
+    --accent-strong: #005f4c;
+    --accent-dim: rgba(0, 114, 93, 0.11);
     --border: #dce0e8;
     --border-bright: #c8cfdb;
     --steam: #1b2838;
@@ -63,11 +70,12 @@
   --bg: #f7f8fb;
   --bg-elevated: #ffffff;
   --bg-card: #ffffff;
+  --header-bg: rgba(255, 255, 255, 0.94);
   --fg: #1a1d24;
   --fg-muted: #5a6275;
-  --accent: #00a88a;
-  --accent-strong: #008f75;
-  --accent-dim: rgba(0, 168, 138, 0.12);
+  --accent: #00725d;
+  --accent-strong: #005f4c;
+  --accent-dim: rgba(0, 114, 93, 0.11);
   --border: #dce0e8;
   --border-bright: #c8cfdb;
   --steam: #1b2838;
@@ -91,6 +99,8 @@ body {
   -webkit-font-smoothing: antialiased;
   padding-top: var(--header-h);
 }
+
+section[id] { scroll-margin-top: calc(var(--header-h) + 12px); }
 
 h1, h2, h3, h4, h5, h6 {
   font-family: 'Space Grotesk', sans-serif;
@@ -120,7 +130,7 @@ img { max-width: 100%; height: auto; display: block; }
   position: fixed;
   top: 0; left: 0; right: 0;
   height: var(--header-h);
-  background: rgba(var(--bg-elevated-rgb, 20,24,33), 0.9);
+  background: var(--header-bg);
   backdrop-filter: saturate(180%) blur(12px);
   border-bottom: 1px solid var(--border);
   z-index: 100;
@@ -305,17 +315,6 @@ img { max-width: 100%; height: auto; display: block; }
   outline: none;
 }
 
-.btn-steam {
-  background: var(--steam);
-  color: #fff;
-  border: 1px solid var(--steam-bright);
-}
-.btn-steam:hover, .btn-steam:focus-visible {
-  background: var(--steam-bright);
-  border-color: var(--steam-accent);
-  outline: none;
-}
-
 .hero-stats {
   display: flex;
   flex-wrap: wrap;
@@ -419,7 +418,15 @@ img { max-width: 100%; height: auto; display: block; }
   background: var(--border);
 }
 
-.mock-body { flex: 1; padding: 16px; overflow-y: auto; }
+.mock-body {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-bright) transparent;
+}
+.mock-body::-webkit-scrollbar { width: 6px; }
+.mock-body::-webkit-scrollbar-thumb { background: var(--border-bright); border-radius: 999px; }
 
 .mock-game-list { display: flex; flex-direction: column; gap: 10px; }
 .mock-game {
@@ -569,8 +576,10 @@ img { max-width: 100%; height: auto; display: block; }
   border: 1px solid var(--border);
   background: var(--bg-card);
   position: relative;
-  cursor: pointer;
+  transition: transform var(--transition), border-color var(--transition);
 }
+
+.gallery-item:hover { transform: translateY(-3px); border-color: var(--accent); }
 
 .gallery-item img {
   width: 100%; height: 100%; object-fit: cover;
@@ -582,18 +591,15 @@ img { max-width: 100%; height: auto; display: block; }
 .gallery-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, transparent 50%, rgba(13,15,20,0.9) 100%);
+  background: linear-gradient(180deg, transparent 30%, rgba(13,15,20,0.94) 100%);
   display: flex;
   align-items: flex-end;
   padding: 20px;
-  opacity: 0;
-  transition: opacity var(--transition);
+  opacity: 1;
 }
 
-.gallery-item:hover .gallery-overlay { opacity: 1; }
-
-.gallery-overlay h4 { color: var(--fg); margin-bottom: 4px; }
-.gallery-overlay p { color: var(--fg-muted); font-size: 0.85rem; margin: 0; }
+.gallery-overlay h4 { color: #fff; margin-bottom: 4px; }
+.gallery-overlay p { color: rgba(255,255,255,0.82); font-size: 0.85rem; margin: 0; }
 
 /* Download */
 .download { padding: 100px 0; text-align: center; position: relative; }
@@ -739,13 +745,17 @@ img { max-width: 100%; height: auto; display: block; }
   .hero-actions { justify-content: center; }
   .hero-stats { justify-content: center; }
   .hero-visual { order: -1; max-width: 480px; margin: 0 auto; }
-  .features-grid { grid-template-columns: 1fr; }
+  .features-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gallery-grid { grid-template-columns: 1fr 1fr; }
   .footer-grid { grid-template-columns: 1fr 1fr; }
 }
 
 @media (max-width: 640px) {
   :root { --header-h: 56px; }
+  .header-inner { gap: 8px; }
+  .logo { gap: 8px; font-size: 1rem; white-space: nowrap; }
+  .logo svg { width: 28px; height: 28px; }
+  .menu-btn, .theme-toggle { flex: 0 0 40px; }
   .nav {
     display: none;
     position: absolute;
@@ -765,6 +775,7 @@ img { max-width: 100%; height: auto; display: block; }
   .menu-btn { display: flex; }
   .hero { padding: 60px 0 40px; }
   .features, .emulators, .gallery, .download, .requirements { padding: 60px 0; }
+  .features-grid { grid-template-columns: 1fr; }
   .gallery-grid { grid-template-columns: 1fr; }
   .footer-grid { grid-template-columns: 1fr; }
   .footer-bottom { flex-direction: column; text-align: center; }
@@ -800,7 +811,7 @@ img { max-width: 100%; height: auto; display: block; }
     <nav class="nav" id="mainNav" role="navigation" aria-label="Main navigation">
       <a href="#features" class="nav-link">Features</a>
       <a href="#emulators" class="nav-link">Emulators</a>
-      <a href="#gallery" class="nav-link">Screenshots</a>
+      <a href="#gallery" class="nav-link">Preview</a>
       <a href="#download" class="nav-link nav-cta">Download</a>
     </nav>
 
@@ -834,9 +845,9 @@ img { max-width: 100%; height: auto; display: block; }
     <div class="container">
       <div class="hero-inner">
         <div>
-          <span class="hero-badge">Version 1.5.0 · Updated November 2026</span>
+          <span class="hero-badge">Latest release · v1.6.0</span>
           <h1 id="hero-title">Track every <span class="hero-accent">achievement</span> in real time</h1>
-          <p class="lead">A lightweight Windows overlay that detects Steam achievements instantly — works with official Steam, Goldberg, CODEX, RUNE, FLT, TENOKE, OnlineFix, and more. Built for completionists, streamers, and anyone who wants their unlocks celebrated.</p>
+          <p class="lead">A lightweight Windows tracker that watches supported local achievement files and celebrates unlocks in real time. Works with Goldberg, CODEX, RUNE, FLT, TENOKE, OnlineFix, and other supported formats — no account required.</p>
 
           <div class="hero-actions">
             <a href="#download" class="btn btn-primary">
@@ -853,26 +864,20 @@ img { max-width: 100%; height: auto; display: block; }
               </svg>
               View Source
             </a>
-            <a href="https://store.steampowered.com/" target="_blank" rel="noopener" class="btn btn-steam">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M14.867 17.927c.46.278.945.513 1.41.657.465.144.847.271 1.21.271.557 0 1.176-.207 1.587-.573.41-.366.65-.84.65-1.283 0-.55-.388-1.143-1.094-1.41l-.88-.319c-.662-.241-1.27-.488-1.717-.863-.447-.374-.67-.767-.67-1.325 0-.574.243-1.084.778-1.535.536-.45 1.19-.712 1.86-.712.544 0 1.17.182 1.63.58.46.397.69.874.69 1.353 0 .588-.327 1.105-.846 1.42l.904.328c.51.184.914.378 1.22.666.306.287.46.678.46 1.103 0 .537-.284 1.027-.826 1.358-.542.33-1.186.537-1.893.74l.207 1.156zm-4.257-3.353c-.22-.52-.536-.846-.976-.967-.437-.122-1.196-.122-1.75 0-.44.12-.756.446-.976.967-.22.52-.327 1.27-.327 1.713 0 .44.107 1.19.327 1.713.44.52 1.2.52 1.638 0 .22-.52.328-1.27.328-1.713 0-.443-.108-1.193-.328-1.713zm-3.846 3.353c-.163.544-.474 1.046-.905 1.394-.43.348-.95.544-1.485.544-.613 0-1.16-.21-1.545-.605-.386-.395-.58-.87-.58-1.388 0-.518.194-.996.58-1.39.386-.395.932-.605 1.545-.605.535 0 1.055.196 1.485.544.43.348.74.85.904 1.394.163.544.255 1.297.255 1.713 0 .415-.092 1.168-.255 1.712zm8.364-5.17c-.438.364-1.007.564-1.617.6-.61.036-1.302-.12-1.747-.46-.445-.34-.71-.764-.71-1.14 0-.376.265-.707.71-1.11.445-.34 1.137-.496 1.747-.46.61.036 1.179.236 1.617.6.437.364.656.822.656 1.14 0 .376-.219.834-.656 1.197zm-1.034-1.54c-.195-.23-.43-.455-.69-.455-.26 0-.495.225-.69.455-.38.38-.58.866-.58 1.388 0 .522.2 1.008.58 1.388.195.23.43.455.69.455.26 0 .495-.225.69-.455.38-.38.58-.866.58-1.388 0-.522-.2-1.008-.58-1.388z"/>
-              </svg>
-              Steam Store
-            </a>
           </div>
 
           <div class="hero-stats">
             <div class="stat">
-              <span class="stat-value">8+</span>
-              <span class="stat-label">Emulators Supported</span>
+              <span class="stat-value">7+</span>
+              <span class="stat-label">Local formats</span>
             </div>
             <div class="stat">
-              <span class="stat-value">500+</span>
-              <span class="stat-label">History Entries</span>
+              <span class="stat-value">500</span>
+              <span class="stat-label">History entries</span>
             </div>
             <div class="stat">
-              <span class="stat-value">< 10MB</span>
-              <span class="stat-label">Memory Usage</span>
+              <span class="stat-value">No account</span>
+              <span class="stat-label">Required</span>
             </div>
             <div class="stat">
               <span class="stat-value">MIT</span>
@@ -882,7 +887,7 @@ img { max-width: 100%; height: auto; display: block; }
         </div>
 
         <div class="hero-visual">
-          <div class="device-frame" role="img" aria-label="Achievement Tracker app screenshot showing game library with achievement progress">
+          <div class="device-frame" role="img" aria-label="Illustration of the Achievement Tracker library using sample game data">
             <div class="device-header">
               <div class="device-dots"><span></span><span></span><span></span></div>
               <span class="device-title">AchievementTracker.exe</span>
@@ -890,7 +895,7 @@ img { max-width: 100%; height: auto; display: block; }
             <div class="device-content">
               <div class="mock-window">
                 <div class="mock-header">
-                  <span class="mock-title">Library — 247 games tracked</span>
+                  <span class="mock-title">Library Preview · Sample data</span>
                   <div class="mock-actions"><span></span><span></span><span></span></div>
                 </div>
                 <div class="mock-body">
@@ -963,7 +968,7 @@ img { max-width: 100%; height: auto; display: block; }
             </svg>
           </div>
           <h3>Real-time Detection</h3>
-          <p>FileSystemWatcher monitors your Steam and emulator folders instantly. Achievements appear the moment they unlock — no polling, no delays.</p>
+          <p>File-system watchers monitor supported local achievement files and report changes without repeatedly polling the folders.</p>
         </article>
 
         <article class="feature-card">
@@ -973,8 +978,8 @@ img { max-width: 100%; height: auto; display: block; }
               <path d="M8 21h8M12 17v4"/>
             </svg>
           </div>
-          <h3>OBS Overlay (SSE)</h3>
-          <p>Built-in HTTP server pushes unlocks via Server-Sent Events. Add as a browser source in OBS — fully customizable HTML/CSS/JS templates included.</p>
+          <h3>OBS Browser Overlay</h3>
+          <p>The local overlay server sends unlocks to an OBS browser source, independently of the desktop popup.</p>
         </article>
 
         <article class="feature-card">
@@ -984,7 +989,7 @@ img { max-width: 100%; height: auto; display: block; }
             </svg>
           </div>
           <h3>Rarity Tiers & Stats</h3>
-          <p>Steam global rarity percentages with color-coded tiers (Common → Exclusive). Streak tracking, completion rates, CSV export — all local.</p>
+          <p>See Steam global rarity percentages alongside completion stats and CSV export. Unlock history is stored locally on your PC.</p>
         </article>
 
         <article class="feature-card">
@@ -1019,7 +1024,7 @@ img { max-width: 100%; height: auto; display: block; }
             </svg>
           </div>
           <h3>Screenshot Capture</h3>
-          <p>DPI-aware screenshots on unlock (per-monitor v2). Saved organized by game/achievement with timestamps — perfect for sharing.</p>
+          <p>Optionally capture a screenshot when an achievement unlocks and keep it with the activity history.</p>
         </article>
 
         <article class="feature-card">
@@ -1039,8 +1044,8 @@ img { max-width: 100%; height: auto; display: block; }
               <path d="M12 1v6m0 6v6M1 12h6m6 0h6"/>
             </svg>
           </div>
-          <h3>System Tray & Global Hotkeys</h3>
-          <p>Runs quietly in the tray. Toggle overlay, force scan, open settings — all from customizable global hotkeys. Single-instance mutex included.</p>
+          <h3>System Tray & Quick Access</h3>
+          <p>Keep the tracker in the system tray and toggle the achievement overlay with Ctrl+Shift+K.</p>
         </article>
 
         <article class="feature-card">
@@ -1049,8 +1054,19 @@ img { max-width: 100%; height: auto; display: block; }
               <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
             </svg>
           </div>
-          <h3>Custom Theming Engine</h3>
-          <p>Built-in UI toolkit with light/dark modes, accent colors, and per-component styling. The app looks native on any Windows theme.</p>
+          <h3>Flexible Notifications</h3>
+          <p>Choose popup styles globally or per game, tune timing and sound, and optionally show native Windows notifications or progress milestones.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+          </div>
+          <h3>Game Health & Diagnostics</h3>
+          <p>Check supported achievement files and export a privacy-conscious diagnostics archive without including your API key or game list.</p>
         </article>
       </div>
     </div>
@@ -1059,42 +1075,42 @@ img { max-width: 100%; height: auto; display: block; }
   <section class="emulators" id="emulators" aria-labelledby="emulators-title">
     <div class="container">
       <header class="section-header">
-        <h2 id="emulators-title">Works with every major Steam emulator</h2>
-        <p>Drop-in support for the most popular Steam API replacements — no configuration needed.</p>
+        <h2 id="emulators-title">Supported local achievement formats</h2>
+        <p>The tracker watches recognized files on your PC; supported formats depend on how each emulator stores achievement data.</p>
       </header>
 
       <div class="emulator-grid">
         <article class="emulator-card">
           <div class="emulator-name">Goldberg</div>
-          <div class="emulator-desc">steam_api64.dll replacement with full achievements, stats, and leaderboards</div>
+          <div class="emulator-desc">Per-game Goldberg achievement JSON files</div>
         </article>
         <article class="emulator-card">
           <div class="emulator-name">CODEX</div>
-          <div class="emulator-desc">Popular crack emulator with achievement unlocking support</div>
+          <div class="emulator-desc">Achievement and stats INI files</div>
         </article>
         <article class="emulator-card">
           <div class="emulator-name">RUNE</div>
-          <div class="emulator-desc">Lightweight Steam emulator focused on compatibility</div>
+          <div class="emulator-desc">Achievement and stats INI files</div>
         </article>
         <article class="emulator-card">
           <div class="emulator-name">FLT</div>
-          <div class="emulator-desc">FairLight emulator with Steamworks API implementation</div>
+          <div class="emulator-desc">Achievement and stats INI files</div>
         </article>
         <article class="emulator-card">
           <div class="emulator-name">TENOKE</div>
-          <div class="emulator-desc">Modern emulator with network and achievement support</div>
+          <div class="emulator-desc">Achievement and stats INI files</div>
         </article>
         <article class="emulator-card">
           <div class="emulator-name">OnlineFix</div>
-          <div class="emulator-desc">Multiplayer-focused emulator with achievement sync</div>
+          <div class="emulator-desc">Supported local achievement data files</div>
         </article>
         <article class="emulator-card">
-          <div class="emulator-name">Steam (Official)</div>
-          <div class="emulator-desc">Native Steam client — AppID watching via registry and libraryfolders.vdf</div>
+          <div class="emulator-name">GSE Saves</div>
+          <div class="emulator-desc">Shared achievement files matched against known achievement names</div>
         </article>
         <article class="emulator-card">
-          <div class="emulator-name">Custom / Other</div>
-          <div class="emulator-desc">Generic .ini parser works with any emulator writing standard achievement files</div>
+          <div class="emulator-name">Other formats</div>
+          <div class="emulator-desc">Compatibility depends on the local file format being recognized</div>
         </article>
       </div>
     </div>
@@ -1103,12 +1119,12 @@ img { max-width: 100%; height: auto; display: block; }
   <section class="gallery" id="gallery" aria-labelledby="gallery-title">
     <div class="container">
       <header class="section-header">
-        <h2 id="gallery-title">See it in action</h2>
-        <p>Clean, modern interface that gets out of your way — dark mode by default, light mode when you want it.</p>
+        <h2 id="gallery-title">Explore the interface</h2>
+        <p>Illustrative previews with sample content. The actual tracker shows your own games and unlock history.</p>
       </header>
 
       <div class="gallery-grid">
-        <article class="gallery-item" tabindex="0" role="button" aria-label="Library tab showing game list with achievement progress">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
             <span style="margin-top:12px;font-weight:500;">Library View</span>
@@ -1121,7 +1137,7 @@ img { max-width: 100%; height: auto; display: block; }
           </div>
         </article>
 
-        <article class="gallery-item" tabindex="0" role="button" aria-label="Activity feed showing recent achievement unlocks with timestamps">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
             <span style="margin-top:12px;font-weight:500;">Activity Feed</span>
@@ -1134,7 +1150,7 @@ img { max-width: 100%; height: auto; display: block; }
           </div>
         </article>
 
-        <article class="gallery-item" tabindex="0" role="button" aria-label="Backup and restore interface with one-click zip creation">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/></svg>
             <span style="margin-top:12px;font-weight:500;">Backup & Restore</span>
@@ -1147,7 +1163,7 @@ img { max-width: 100%; height: auto; display: block; }
           </div>
         </article>
 
-        <article class="gallery-item" tabindex="0" role="button" aria-label="Settings panel showing emulator paths, overlay configuration, and theme options">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span style="margin-top:12px;font-weight:500;">Settings Panel</span>
@@ -1155,12 +1171,12 @@ img { max-width: 100%; height: auto; display: block; }
           <div class="gallery-overlay">
             <div>
               <h4>Settings Tab</h4>
-              <p>Emulator paths, overlay server, hotkeys, themes, and more</p>
+              <p>Popup appearance, notifications, startup, and backup controls</p>
             </div>
           </div>
         </article>
 
-        <article class="gallery-item" tabindex="0" role="button" aria-label="OBS overlay preview showing achievement toast notification">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
             <span style="margin-top:12px;font-weight:500;">OBS Overlay</span>
@@ -1168,12 +1184,12 @@ img { max-width: 100%; height: auto; display: block; }
           <div class="gallery-overlay">
             <div>
               <h4>OBS Browser Source</h4>
-              <p>SSE-powered overlay with customizable HTML/CSS/JS templates</p>
+              <p>Achievement popups delivered to an OBS browser source</p>
             </div>
           </div>
         </article>
 
-        <article class="gallery-item" tabindex="0" role="button" aria-label="Statistics dashboard showing completion rates, streaks, and rarity breakdown">
+        <article class="gallery-item">
           <div style="width:100%;height:100%;background:linear-gradient(135deg,#1a1f2e 0%,#0d0f14 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--fg-muted);">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
             <span style="margin-top:12px;font-weight:500;">Statistics</span>
@@ -1199,11 +1215,11 @@ img { max-width: 100%; height: auto; display: block; }
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
-          <span>Latest Release: v2.4.0</span>
+          <span>Latest Release: v1.6.0</span>
           <span>·</span>
-          <span>November 2024</span>
+          <span>Released 29 November 2026</span>
           <span>·</span>
-          <span>NET 8 Runtime Required</span>
+          <span>Self-contained x64 ZIP</span>
         </div>
 
         <div class="download-buttons">
@@ -1223,9 +1239,7 @@ img { max-width: 100%; height: auto; display: block; }
           </a>
         </div>
 
-        <p class="download-note">
-          Requires <a href="https://dotnet.microsoft.com/en-us/download/dotnet/8.0/runtime" target="_blank" rel="noopener">.NET 8 Desktop Runtime (x64)</a> — included in Windows Update or download separately.
-        </p>
+        <p class="download-note">The Windows x64 release includes the .NET runtime. Download, unzip, and run.</p>
       </div>
     </div>
   </section>
@@ -1261,10 +1275,10 @@ img { max-width: 100%; height: auto; display: block; }
               <path d="M9 15h6"/>
             </svg>
           </div>
-          <h3>Runtime</h3>
+          <h3>Release Package</h3>
           <ul>
-            <li>.NET 8 Desktop Runtime (x64)</li>
-            <li>Installed via Windows Update or <a href="https://dotnet.microsoft.com/en-us/download/dotnet/8.0/runtime" target="_blank" rel="noopener">manual download</a></li>
+            <li>Self-contained Windows x64 release</li>
+            <li>No separate .NET runtime installation</li>
           </ul>
         </article>
 
@@ -1275,11 +1289,11 @@ img { max-width: 100%; height: auto; display: block; }
               <path d="M12 1v6m0 6v6M1 12h6m6 0h6"/>
             </svg>
           </div>
-          <h3>Steam / Games</h3>
+          <h3>Games</h3>
           <ul>
-            <li>Steam client (for official games)</li>
-            <li>Or any supported emulator (Goldberg, CODEX, etc.)</li>
-            <li>Games with Steam achievements</li>
+            <li>Steam App ID for game metadata</li>
+            <li>Supported local achievement files for unlock tracking</li>
+            <li>Games that expose Steam achievements</li>
           </ul>
         </article>
 
@@ -1291,12 +1305,12 @@ img { max-width: 100%; height: auto; display: block; }
               <line x1="16" y1="5" x2="16" y2="1"/>
             </svg>
           </div>
-          <h3>Performance</h3>
+          <h3>Everyday Use</h3>
           <ul>
-            <li>~10–30 MB RAM idle</li>
-            <li>~50–80 MB RAM during active scanning</li>
-            <li>Negligible CPU when idle</li>
-            <li>Portable — no installation, no admin rights</li>
+            <li>File-based change detection</li>
+            <li>No account required</li>
+            <li>Optional start-in-tray mode</li>
+            <li>Portable release; runs without administrator rights</li>
           </ul>
         </article>
 
@@ -1326,7 +1340,7 @@ img { max-width: 100%; height: auto; display: block; }
             <li>Unsigned binary — may trigger SmartScreen</li>
             <li>Add exception or click "More info → Run anyway"</li>
             <li>Open source — verify on GitHub</li>
-            <li>No telemetry, no network calls except Steam APIs</li>
+            <li>No telemetry; online requests are for Steam metadata and optional save data</li>
           </ul>
         </article>
       </div>
@@ -1346,7 +1360,7 @@ img { max-width: 100%; height: auto; display: block; }
           </svg>
           Achievement Tracker
         </a>
-        <p>Open-source Steam achievement tracker for Windows. Real-time detection, OBS overlay, backup tools, and support for 8+ emulators. Built for completionists.</p>
+        <p>Open-source achievement tracker for Windows. Real-time file monitoring, an OBS overlay, backup tools, and support for popular local achievement formats.</p>
       </div>
 
       <nav class="footer-column" aria-label="Quick links">
@@ -1354,7 +1368,7 @@ img { max-width: 100%; height: auto; display: block; }
         <ul class="footer-links">
           <li><a href="#features">Features</a></li>
           <li><a href="#emulators">Supported Emulators</a></li>
-          <li><a href="#gallery">Screenshots</a></li>
+          <li><a href="#gallery">App Preview</a></li>
           <li><a href="#download">Download</a></li>
           <li><a href="#requirements">Requirements</a></li>
         </ul>
@@ -1383,7 +1397,7 @@ img { max-width: 100%; height: auto; display: block; }
     </div>
 
     <div class="footer-bottom">
-      <p>© 2024 Achievement Tracker — MIT Licensed · Built with .NET 8 & ❤️</p>
+      <p>© 2024–2026 Achievement Tracker — MIT Licensed · Built with .NET 8 & ❤️</p>
       <div class="footer-social">
         <a href="https://github.com/TAHIR-MIYA" target="_blank" rel="noopener" aria-label="GitHub">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23A11.509 11.509 0 0112 5.803c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
@@ -1391,53 +1405,68 @@ img { max-width: 100%; height: auto; display: block; }
         <a href="https://github.com/TAHIR-MIYA/AchievementTracker/releases" target="_blank" rel="noopener" aria-label="Releases">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/></svg>
         </a>
-        <a href="mailto:tahir@example.com" aria-label="Email">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-        </a>
       </div>
     </div>
   </div>
 </footer>
 
 <script>
-// Theme toggle with localStorage persistence
+// Theme toggle with localStorage persistence and system preference fallback.
 (function() {
   const toggle = document.getElementById('themeToggle');
   const root = document.documentElement;
+  const themeColor = document.querySelector('meta[name="theme-color"]');
   const THEME_KEY = 'achievement-tracker-theme';
+  let storedTheme = null;
+  let systemPreference = null;
 
-  function getInitialTheme() {
-    try {
-      const stored = localStorage.getItem(THEME_KEY);
-      if (stored) return stored;
-    } catch (e) {}
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'dark' || stored === 'light') storedTheme = stored;
+  } catch (e) {}
+
+  try {
+    if (window.matchMedia) systemPreference = window.matchMedia('(prefers-color-scheme: dark)');
+  } catch (e) {}
+
+  function systemTheme() {
+    return systemPreference ? (systemPreference.matches ? 'dark' : 'light') : 'dark';
   }
 
-  function applyTheme(theme) {
-    root.setAttribute('data-theme', theme);
-    try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+  function applyTheme(theme, persist) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    if (themeColor) themeColor.setAttribute('content', next === 'dark' ? '#0d0f14' : '#f7f8fb');
+    if (toggle) {
+      const label = next === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+      toggle.setAttribute('aria-label', label);
+      toggle.setAttribute('title', label);
+    }
+
+    if (persist) {
+      storedTheme = next;
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    }
   }
 
-  // Initialize
-  applyTheme(getInitialTheme());
+  applyTheme(storedTheme || systemTheme(), false);
 
-  // Toggle handler
   toggle?.addEventListener('click', function() {
-    const current = root.getAttribute('data-theme') || 'dark';
-    const next = current === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
+    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', true);
   });
 
-  // System preference change (only if no user preference stored)
-  try {
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    mediaQuery.addEventListener('change', function(e) {
-      if (!localStorage.getItem(THEME_KEY)) {
-        applyTheme(e.matches ? 'dark' : 'light');
+  if (systemPreference) {
+    const handlePreferenceChange = function(event) {
+      if (!storedTheme) applyTheme(event.matches ? 'dark' : 'light', false);
+    };
+    try {
+      if (systemPreference.addEventListener) {
+        systemPreference.addEventListener('change', handlePreferenceChange);
+      } else if (systemPreference.addListener) {
+        systemPreference.addListener(handlePreferenceChange);
       }
-    });
-  } catch (e) {}
+    } catch (e) {}
+  }
 })();
 
 // Mobile navigation
@@ -1453,54 +1482,27 @@ img { max-width: 100%; height: auto; display: block; }
   }
 
   toggle.addEventListener('click', function() {
-    setOpen(toggle.getAttribute('aria-expanded') !== 'true');
+    const open = toggle.getAttribute('aria-expanded') !== 'true';
+    setOpen(open);
+    if (open) nav.querySelector('a')?.focus();
   });
   nav.querySelectorAll('a').forEach(function(link) {
-    link.addEventListener('click', function() { setOpen(false); });
+    link.addEventListener('click', function() {
+      setOpen(false);
+      if (window.innerWidth <= 640) toggle.focus({ preventScroll: true });
+    });
   });
   document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') setOpen(false);
+    if (e.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+      setOpen(false);
+      toggle.focus();
+    }
   });
   window.addEventListener('resize', function() {
     if (window.innerWidth > 640) setOpen(false);
   });
 })();
 
-// Smooth scroll for anchor links
-document.querySelectorAll('a[href^="#"]').forEach(function(anchor) {
-  anchor.addEventListener('click', function(e) {
-    const targetId = this.getAttribute('href');
-    if (targetId === '#') return;
-    const target = document.querySelector(targetId);
-    if (target) {
-      e.preventDefault();
-      const headerHeight = 64;
-      const targetPosition = target.getBoundingClientRect().top + window.pageYOffset - headerHeight;
-      window.scrollTo({ top: targetPosition, behavior: 'smooth' });
-      target.focus({ preventScroll: true });
-    }
-  });
-});
-
-// Keyboard support for gallery items
-document.querySelectorAll('.gallery-item').forEach(function(item) {
-  item.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      item.click();
-    }
-  });
-});
-
-// Copy email fallback
-document.querySelectorAll('a[href^="mailto:"]').forEach(function(link) {
-  link.addEventListener('click', function(e) {
-    const email = this.href.replace('mailto:', '');
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(email).catch(function() {});
-    }
-  });
-});
 </script>
 </body>
 </html>

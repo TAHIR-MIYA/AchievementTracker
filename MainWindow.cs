@@ -1436,8 +1436,11 @@ namespace AchievementTracker
         private Panel BuildSettingsPage()
         {
             Panel page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
+            Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
 
             TableLayoutPanel layout = NewTable(3, 1);
+            layout.Dock = DockStyle.Top;
+            layout.Height = 610;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
@@ -1447,7 +1450,7 @@ namespace AchievementTracker
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.Controls.Add(BuildApiCard(), 0, 0);
@@ -1456,7 +1459,8 @@ namespace AchievementTracker
 
             layout.Controls.Add(BuildPopupsCard(), 0, 0);
             layout.Controls.Add(right, 2, 0);
-            page.Controls.Add(layout);
+            scroll.Controls.Add(layout);
+            page.Controls.Add(scroll);
             return page;
         }
 
@@ -1710,6 +1714,36 @@ namespace AchievementTracker
                 AppSettings.Save();
             };
 
+            FlatButton diagnosticsButton = new FlatButton
+            {
+                Text = "Export diagnostics",
+                Kind = ButtonKind.Secondary,
+                Height = 34
+            };
+            diagnosticsButton.Click += (s, e) =>
+            {
+                using (SaveFileDialog dialog = new SaveFileDialog())
+                {
+                    dialog.Title = "Export diagnostics";
+                    dialog.Filter = "Diagnostics archive (*.zip)|*.zip";
+                    dialog.FileName = "AchievementTracker_Diagnostics_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip";
+                    dialog.RestoreDirectory = true;
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+                    try
+                    {
+                        DiagnosticsService.Export(dialog.FileName);
+                        FlashText(diagnosticsButton, "Exported");
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.WriteError("diagnostics-export-failed", ex);
+                        MessageBox.Show("Couldn't export diagnostics: " + ex.Message, "Export diagnostics",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            };
+
             card.Controls.Add(title);
             card.Controls.Add(startLabel);
             card.Controls.Add(startHint);
@@ -1717,6 +1751,7 @@ namespace AchievementTracker
             card.Controls.Add(milestoneLabel);
             card.Controls.Add(milestoneHint);
             card.Controls.Add(milestoneToggle);
+            card.Controls.Add(diagnosticsButton);
             card.Resize += (s, e) =>
             {
                 title.Location = new Point(20, 16);
@@ -1726,6 +1761,7 @@ namespace AchievementTracker
                 milestoneLabel.Location = new Point(20, 92);
                 milestoneHint.Location = new Point(20, 112);
                 milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
+                diagnosticsButton.SetBounds(20, 144, Math.Min(190, card.Width - 40), 34);
             };
             return card;
         }

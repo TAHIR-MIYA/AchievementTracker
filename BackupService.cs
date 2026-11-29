@@ -87,6 +87,7 @@ namespace AchievementTracker
                 LastMessage = result.Message;
                 LastOk = result.Ok;
             }
+            AppLog.WriteInfo(result.Ok ? "backup-succeeded" : "backup-failed");
             Completed?.Invoke(null, EventArgs.Empty);
             return result;
         }

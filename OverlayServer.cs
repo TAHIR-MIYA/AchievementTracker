@@ -44,6 +44,7 @@ namespace AchievementTracker
                 listener = l;
                 cts = new CancellationTokenSource();
                 CancellationToken token = cts.Token;
+                AppLog.WriteInfo("obs-overlay-started");
                 Task.Run(() => AcceptLoop(l, token));
                 Task.Run(() => KeepAliveLoop(token));
             }
@@ -51,6 +52,7 @@ namespace AchievementTracker
             {
                 listener = null;
                 LastError = ex.Message;
+                AppLog.WriteError("obs-overlay-start-failed", ex);
             }
         }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text.Json;
 
@@ -20,6 +21,15 @@ namespace AchievementTracker
         public string Message { get; set; } = "";
         public AchievementHealthSeverity Severity { get; set; }
         public bool CanRestoreFromBackup { get; set; }
+        public long FileLength { get; set; }
+        public DateTime FileLastWriteUtc { get; set; }
+    }
+
+    public sealed class AchievementRepairCandidate
+    {
+        public string BackupPath { get; set; } = "";
+        public DateTime BackupTime { get; set; }
+        public RestoreGroup Group { get; set; } = new RestoreGroup();
     }
 
     public static class AchievementHealthService
@@ -86,6 +96,43 @@ namespace AchievementTracker
             return results;
         }
 
+        public static AchievementRepairCandidate? FindLatestValidBackup(TrackedGame game, AchievementHealthItem issue)
+        {
+            if (!issue.CanRestoreFromBackup || issue.Path.Length == 0) return null;
+            List<TrackedGame> games = new List<TrackedGame> { game };
+
+            foreach (BackupFileInfo backup in RestoreService.ListBackups(AppSettings.Current.BackupFolder))
+            {
+                List<RestoreGroup>? plan = RestoreService.LoadPlan(backup.Path, games, out _);
+                if (plan == null) continue;
+
+                foreach (RestoreGroup group in plan)
+                {
+                    if (!group.Allowed || group.Item.Kind != "achievement" ||
+                        !string.Equals(group.Item.AppId, game.AppId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    List<(string EntryName, string Target)> matchingFiles = group.Files
+                        .Where(file => string.Equals(file.Target, issue.Path, StringComparison.OrdinalIgnoreCase))
+                        .Take(1)
+                        .ToList();
+                    if (matchingFiles.Count == 0 ||
+                        !IsValidBackupEntry(backup.Path, matchingFiles[0].EntryName, issue.Path))
+                        continue;
+
+                    group.Files = matchingFiles;
+                    group.Checked = true;
+                    return new AchievementRepairCandidate
+                    {
+                        BackupPath = backup.Path,
+                        BackupTime = backup.Time,
+                        Group = group
+                    };
+                }
+            }
+            return null;
+        }
+
         private static void ScanGseFiles(string appId, List<AchievementHealthItem> results, HashSet<string> scannedFiles)
         {
             string prefix = appId + "_";
@@ -120,6 +167,32 @@ namespace AchievementTracker
             }
         }
 
+        private static bool IsValidBackupEntry(string backupPath, string entryName, string targetPath)
+        {
+            try
+            {
+                using ZipArchive archive = ZipFile.OpenRead(backupPath);
+                ZipArchiveEntry? entry = archive.GetEntry(entryName);
+                if (entry == null) return false;
+                using Stream stream = entry.Open();
+                if (string.Equals(Path.GetExtension(targetPath), ".json", StringComparison.OrdinalIgnoreCase))
+                {
+                    using JsonDocument document = JsonDocument.Parse(stream);
+                    return document.RootElement.ValueKind == JsonValueKind.Object &&
+                           CountJsonAchievements(document.RootElement) > 0;
+                }
+
+                using StreamReader reader = new StreamReader(stream);
+                return AchievementIni.ReadWithTimes(reader).Count > 0;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                                       ex is JsonException || ex is InvalidDataException ||
+                                       ex is System.Security.SecurityException)
+            {
+                return false;
+            }
+        }
+
         private static bool TryContainsGameAchievement(string path, HashSet<string> knownAchievements)
         {
             try
@@ -146,8 +219,14 @@ namespace AchievementTracker
             string fullPath = Path.GetFullPath(path);
             if (!scannedFiles.Add(fullPath)) return;
 
+            long fileLength = 0;
+            DateTime fileLastWriteUtc = DateTime.MinValue;
             try
             {
+                FileInfo info = new FileInfo(fullPath);
+                fileLength = info.Length;
+                fileLastWriteUtc = info.LastWriteTimeUtc;
+
                 if (string.Equals(Path.GetExtension(fullPath), ".json", StringComparison.OrdinalIgnoreCase))
                 {
                     using FileStream stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -161,7 +240,9 @@ namespace AchievementTracker
                         Source = source,
                         Path = fullPath,
                         Message = count > 0 ? count + " achievement entries are readable." : "No supported achievement entries were found.",
-                        Severity = count > 0 ? AchievementHealthSeverity.Healthy : AchievementHealthSeverity.Warning
+                        Severity = count > 0 ? AchievementHealthSeverity.Healthy : AchievementHealthSeverity.Warning,
+                        FileLength = fileLength,
+                        FileLastWriteUtc = fileLastWriteUtc
                     });
                     return;
                 }
@@ -172,7 +253,9 @@ namespace AchievementTracker
                     Source = source,
                     Path = fullPath,
                     Message = iniCount > 0 ? iniCount + " achievement entries are readable." : "No supported achievement entries were found.",
-                    Severity = iniCount > 0 ? AchievementHealthSeverity.Healthy : AchievementHealthSeverity.Warning
+                    Severity = iniCount > 0 ? AchievementHealthSeverity.Healthy : AchievementHealthSeverity.Warning,
+                    FileLength = fileLength,
+                    FileLastWriteUtc = fileLastWriteUtc
                 });
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
@@ -187,7 +270,9 @@ namespace AchievementTracker
                         ? "Could not read this shared file. Restore it from Backup > Restore to avoid overwriting other games. " + ex.Message
                         : "Could not read this achievement file: " + ex.Message,
                     Severity = AchievementHealthSeverity.Error,
-                    CanRestoreFromBackup = !isShared
+                    CanRestoreFromBackup = !isShared,
+                    FileLength = fileLength,
+                    FileLastWriteUtc = fileLastWriteUtc
                 });
             }
         }

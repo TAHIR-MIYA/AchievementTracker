@@ -49,8 +49,7 @@ website/
 
 Edit `index.html` and replace:
 - `TAHIR-MIYA` → your GitHub username
-- `tahir@example.com` → your contact email
-- Version numbers in hero badge and download section
+- The release version/date in the hero badge and download section
 
 ### Colors & Branding
 
@@ -85,21 +84,19 @@ Place images in `website/assets/` and reference them.
 - ✅ Dark/Light mode with system detection + manual toggle
 - ✅ Persisted theme preference (localStorage)
 - ✅ Semantic HTML5 + ARIA accessibility
-- ✅ Smooth scroll navigation
-- ✅ Keyboard navigable
+- ✅ Smooth anchor navigation with fixed-header spacing
+- ✅ Keyboard-accessible mobile navigation
 - ✅ Reduced motion support
 - ✅ Self-contained (no build step, no dependencies except Google Fonts)
-- ✅ CSP-friendly (inline styles/scripts, only Google Fonts external)
+- ✅ No third-party JavaScript; styles and scripts are inline
 - ✅ SEO-ready meta tags
 - ✅ Open Graph / Twitter Card ready (add your image)
 
 ## Performance
 
-- ~15 KB HTML (gzipped ~5 KB)
-- No JavaScript frameworks
-- Only external request: Google Fonts (preconnected)
-- All CSS/JS inlined
-- Optimized for Core Web Vitals
+- Single static HTML page with inline CSS and JavaScript
+- No JavaScript frameworks or build step
+- Google Fonts are optional; system fonts remain as a fallback
 
 ## License
 

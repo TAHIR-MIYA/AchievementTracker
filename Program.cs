@@ -105,6 +105,9 @@ namespace AchievementTracker
         static List<FileSystemWatcher> activeWatchers = new List<FileSystemWatcher>();
         static readonly HttpClient httpClient = new HttpClient();
 
+        public static int ActiveWatcherCount => activeWatchers.Count;
+        public static int WatcherSetupFailures { get; private set; }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -119,6 +122,7 @@ namespace AchievementTracker
                     return;
                 }
 
+                AppLog.Initialize();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
@@ -153,6 +157,7 @@ namespace AchievementTracker
             }
             catch (Exception ex)
             {
+                AppLog.WriteError("startup-failed", ex);
                 MessageBox.Show(ex.ToString(), "Achievement Tracker startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -210,6 +215,7 @@ namespace AchievementTracker
 
         public static void UpdateWatchers(List<TrackedGame> games)
         {
+            WatcherSetupFailures = 0;
             foreach (var watcher in activeWatchers)
             {
                 watcher.EnableRaisingEvents = false;
@@ -270,9 +276,11 @@ namespace AchievementTracker
                         });
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
                     // One broken game entry (locked folder, no permission...) must never stop the app from starting.
+                    WatcherSetupFailures++;
+                    AppLog.WriteError("watcher-setup-failed", ex);
                 }
             }
             // After loading all baseline states, notify the UI to refresh progress

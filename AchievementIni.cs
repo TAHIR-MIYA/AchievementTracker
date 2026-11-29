@@ -44,68 +44,71 @@ namespace AchievementTracker
         /// <summary>Like Read, but also returns the unlock time of each unlocked achievement when the file has one.</summary>
         public static Dictionary<string, AchievementState> ReadWithTimes(string path)
         {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (StreamReader sr = new StreamReader(fs))
+                return ReadWithTimes(sr);
+        }
+
+        public static Dictionary<string, AchievementState> ReadWithTimes(TextReader sr)
+        {
             Dictionary<string, AchievementState> result = new Dictionary<string, AchievementState>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, DateTime> times = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, double> currentProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, double> maximumProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (StreamReader sr = new StreamReader(fs))
+            string section = "";
+            string? line;
+            while ((line = sr.ReadLine()) != null)
             {
-                string section = "";
-                string? line;
-                while ((line = sr.ReadLine()) != null)
+                line = line.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+
+                if (line.StartsWith("[") && line.EndsWith("]"))
                 {
-                    line = line.Trim();
-                    if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+                    section = line.Substring(1, line.Length - 2).Trim();
+                    continue;
+                }
 
-                    if (line.StartsWith("[") && line.EndsWith("]"))
-                    {
-                        section = line.Substring(1, line.Length - 2).Trim();
-                        continue;
-                    }
+                int eq = line.IndexOf('=');
+                if (eq <= 0 || section.Length == 0) continue;
 
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0 || section.Length == 0) continue;
+                string key = line.Substring(0, eq).Trim();
+                string rawValue = line.Substring(eq + 1).Trim();
 
-                    string key = line.Substring(0, eq).Trim();
-                    string rawValue = line.Substring(eq + 1).Trim();
+                if (key.Equals("unlocktime", StringComparison.OrdinalIgnoreCase))
+                {
+                    DateTime? time = ParseUnixTime(rawValue);
+                    if (time.HasValue) times[section] = time.Value;
+                    continue;
+                }
 
-                    if (key.Equals("unlocktime", StringComparison.OrdinalIgnoreCase))
-                    {
-                        DateTime? time = ParseUnixTime(rawValue);
-                        if (time.HasValue) times[section] = time.Value;
-                        continue;
-                    }
+                if (key.Equals("curprogress", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("currentprogress", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseProgress(rawValue, out double current)) currentProgress[section] = current;
+                    continue;
+                }
 
-                    if (key.Equals("curprogress", StringComparison.OrdinalIgnoreCase) ||
-                        key.Equals("currentprogress", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (TryParseProgress(rawValue, out double current)) currentProgress[section] = current;
-                        continue;
-                    }
+                if (key.Equals("maxprogress", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("maximumprogress", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseProgress(rawValue, out double maximum)) maximumProgress[section] = maximum;
+                    continue;
+                }
 
-                    if (key.Equals("maxprogress", StringComparison.OrdinalIgnoreCase) ||
-                        key.Equals("maximumprogress", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (TryParseProgress(rawValue, out double maximum)) maximumProgress[section] = maximum;
-                        continue;
-                    }
+                bool? state = ParseBool(rawValue);
+                if (state == null) continue;
 
-                    bool? state = ParseBool(rawValue);
-                    if (state == null) continue;
-
-                    if (key.Equals("achieved", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!result.TryGetValue(section, out AchievementState? achievementState))
-                            result[section] = achievementState = new AchievementState();
-                        achievementState.Unlocked = state.Value;   // block style: the section name is the achievement
-                    }
-                    else if (!IgnoredKeys.Contains(key) && !key.All(char.IsDigit) &&
-                             section.IndexOf("achievement", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        result[key] = new AchievementState { Unlocked = state.Value };       // flat style: NAME=1
-                    }
+                if (key.Equals("achieved", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!result.TryGetValue(section, out AchievementState? achievementState))
+                        result[section] = achievementState = new AchievementState();
+                    achievementState.Unlocked = state.Value;   // block style: the section name is the achievement
+                }
+                else if (!IgnoredKeys.Contains(key) && !key.All(char.IsDigit) &&
+                         section.IndexOf("achievement", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    result[key] = new AchievementState { Unlocked = state.Value };       // flat style: NAME=1
                 }
             }
 
@@ -115,15 +118,15 @@ namespace AchievementTracker
                 if (result.TryGetValue(entry.Key, out AchievementState? existing) && existing.Unlocked) existing.Time = entry.Value;
             }
 
-            foreach (string section in currentProgress.Keys.Union(maximumProgress.Keys, StringComparer.OrdinalIgnoreCase))
+            foreach (string progressSection in currentProgress.Keys.Union(maximumProgress.Keys, StringComparer.OrdinalIgnoreCase))
             {
-                if (!result.TryGetValue(section, out AchievementState? state))
+                if (!result.TryGetValue(progressSection, out AchievementState? state))
                 {
-                    if (!IsAchievementSection(section)) continue;
-                    result[section] = state = new AchievementState();
+                    if (!IsAchievementSection(progressSection)) continue;
+                    result[progressSection] = state = new AchievementState();
                 }
-                if (currentProgress.TryGetValue(section, out double current)) state.CurrentProgress = current;
-                if (maximumProgress.TryGetValue(section, out double maximum)) state.MaximumProgress = maximum;
+                if (currentProgress.TryGetValue(progressSection, out double current)) state.CurrentProgress = current;
+                if (maximumProgress.TryGetValue(progressSection, out double maximum)) state.MaximumProgress = maximum;
             }
             return result;
         }
