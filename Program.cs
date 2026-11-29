@@ -95,6 +95,7 @@ namespace AchievementTracker
         static string rarityPath = AppPaths.InBase("achievement_rarity.json");
         static ConcurrentDictionary<string, double> achievementRarity = new ConcurrentDictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         static ConcurrentDictionary<string, bool> previousState = new ConcurrentDictionary<string, bool>();   // watchers run on several threads
+        static ConcurrentDictionary<string, int> progressMilestones = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         static NotifyIcon? trayIcon;
         static Mutex? instanceMutex;            // held for the whole life of the app: only one copy may run
@@ -381,9 +382,18 @@ namespace AchievementTracker
             if (!File.Exists(filePath)) return;
             try
             {
-                foreach (var entry in AchievementIni.Read(filePath))
+                foreach (var entry in AchievementIni.ReadWithTimes(filePath))
                 {
-                    if (entry.Value) previousState[appId + "_" + entry.Key] = true;
+                    string stateKey = appId + "_" + entry.Key;
+                    if (entry.Value.Unlocked)
+                    {
+                        previousState[stateKey] = true;
+                        progressMilestones[stateKey] = 75;
+                    }
+                    else if (entry.Value.CurrentProgress.HasValue && entry.Value.MaximumProgress > 0)
+                    {
+                        progressMilestones[stateKey] = GetProgressMilestone(entry.Value.CurrentProgress.Value, entry.Value.MaximumProgress.Value);
+                    }
                 }
             }
             catch { }
@@ -394,11 +404,12 @@ namespace AchievementTracker
             Thread.Sleep(50);
             try
             {
-                foreach (var entry in AchievementIni.Read(filePath))
+                foreach (var entry in AchievementIni.ReadWithTimes(filePath))
                 {
                     string stateKey = appId + "_" + entry.Key;
-                    if (entry.Value)
+                    if (entry.Value.Unlocked)
                     {
+                        progressMilestones[stateKey] = 75;
                         if (TryMarkUnlocked(stateKey))
                         {
                             if (!AlertsSuppressed) TriggerUI(appId, entry.Key);
@@ -406,12 +417,80 @@ namespace AchievementTracker
                     }
                     else
                     {
+                        if (entry.Value.CurrentProgress.HasValue && entry.Value.MaximumProgress > 0)
+                            CheckProgressMilestone(appId, entry.Key, entry.Value);
                         // Forget it, so you can re-test by editing the file in Notepad.
                         previousState[stateKey] = false;
                     }
                 }
             }
             catch { }
+        }
+
+        static int GetProgressMilestone(double current, double maximum)
+        {
+            if (maximum <= 0) return 0;
+            double percentage = Math.Max(0, Math.Min(100, current / maximum * 100));
+            return Math.Min(75, (int)(Math.Floor(percentage / 25) * 25));
+        }
+
+        static void CheckProgressMilestone(string appId, string achKey, AchievementState state)
+        {
+            double maximum = state.MaximumProgress!.Value;
+            double current = Math.Max(0, Math.Min(maximum, state.CurrentProgress!.Value));
+            int reached = GetProgressMilestone(current, maximum);
+            string stateKey = appId + "_" + achKey;
+
+            while (true)
+            {
+                if (!progressMilestones.TryGetValue(stateKey, out int previous))
+                {
+                    if (progressMilestones.TryAdd(stateKey, reached)) return;
+                    continue;
+                }
+
+                if (reached == previous) return;
+                if (reached < previous)
+                {
+                    if (progressMilestones.TryUpdate(stateKey, reached, previous)) return;
+                    continue;
+                }
+
+                if (!progressMilestones.TryUpdate(stateKey, reached, previous)) continue;
+                if (!AlertsSuppressed && IsProgressNotificationsEnabled(appId))
+                    ShowProgressPopup(appId, achKey, current, maximum, reached);
+                return;
+            }
+        }
+
+        static bool IsProgressNotificationsEnabled(string appId)
+        {
+            try
+            {
+                TrackedGame? game = dashboard?.GetTrackedGames().FirstOrDefault(candidate => candidate.AppId == appId);
+                return game?.ProgressNotifications ?? AppSettings.Current.ProgressNotifications;
+            }
+            catch (InvalidOperationException ex)
+            {
+                System.Diagnostics.Debug.WriteLine("Could not read per-game progress settings: " + ex.Message);
+                return AppSettings.Current.ProgressNotifications;
+            }
+        }
+
+        static void ShowProgressPopup(string appId, string achKey, double current, double maximum, int reached)
+        {
+            string lookupKey = appId + "_" + achKey;
+            string name = achievementNames.TryGetValue(lookupKey, out string? displayName) ? displayName : achKey;
+            string icon = achievementIcons.TryGetValue(lookupKey, out string? iconUrl) ? iconUrl : "";
+            ShowPopup(new PopupData
+            {
+                Name = name,
+                Icon = icon,
+                Header = "Progress: " + reached + "%",
+                RightText = current.ToString("0.##") + " / " + maximum.ToString("0.##"),
+                Highlight = true,
+                AppId = appId
+            });
         }
 
         static void TriggerUI(string appId, string achKey)
@@ -422,7 +501,7 @@ namespace AchievementTracker
             double? percent = achievementRarity.TryGetValue(lookupKey, out double p) ? p : (double?)null;
 
             RecordUnlock(appId, achKey, displayName, percent);
-            ShowPopup(displayName, iconUrl, percent);
+            ShowPopup(displayName, iconUrl, percent, appId);
             CheckMilestones(appId);
             NotifyProgressChanged();
         }
@@ -469,7 +548,8 @@ namespace AchievementTracker
                     Header = completed ? "Game completed" : "Milestone reached",
                     RightText = unlocked + " of " + total,
                     Highlight = true,
-                    CoverAppId = appId
+                    CoverAppId = appId,
+                    AppId = appId
                 });
             }
             catch { }
@@ -727,17 +807,38 @@ namespace AchievementTracker
         static void ShowPopup(PopupData data)
         {
             data.Icon = SteamStore.GetCommunityAssetUrl(data.Icon) ?? data.Icon;
+            TrackedGame? trackedGame = null;
+            if (!string.IsNullOrWhiteSpace(data.AppId))
+            {
+                try
+                {
+                    trackedGame = dashboard?.GetTrackedGames().FirstOrDefault(candidate => candidate.AppId == data.AppId);
+                    if (trackedGame != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(trackedGame.NotificationPosition)) data.Position = trackedGame.NotificationPosition;
+                        if (trackedGame.NotificationSeconds > 0) data.DurationSeconds = trackedGame.NotificationSeconds;
+                        if (trackedGame.NotificationVolume.HasValue) data.SoundVolume = trackedGame.NotificationVolume.Value;
+                        if (!string.IsNullOrWhiteSpace(trackedGame.NotificationStyle)) data.Style = trackedGame.NotificationStyle;
+                    }
+                }
+                catch (InvalidOperationException ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("Could not read per-game popup settings: " + ex.Message);
+                }
+            }
             AppSettings settings = AppSettings.Current;
+            data.Style ??= settings.PopupStyle;
             if (settings.ObsOverlay) OverlayServer.Broadcast(data);   // browser source (OBS)
             if (settings.DesktopPopup) popupQueue.Add(data);          // on-screen popup
         }
 
-        static void ShowPopup(string achievementName, string iconUrl, double? percent = null)
+        static void ShowPopup(string achievementName, string iconUrl, double? percent = null, string? appId = null)
         {
-            ShowPopup(new PopupData { Name = achievementName, Icon = iconUrl, Percent = percent });
+            ShowPopup(new PopupData { Name = achievementName, Icon = iconUrl, Percent = percent, AppId = appId });
         }
 
-        public static void ShowTestPopup() => ShowPopup("Test Achievement", "", 1.8);
+        public static void ShowTestPopup(string? style = null) =>
+            ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
 
         public static void ShowTestMilestone() => ShowPopup(new PopupData
         {

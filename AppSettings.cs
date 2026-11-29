@@ -13,6 +13,8 @@ namespace AchievementTracker
         public string SteamApiKey { get; set; } = "";
         public bool DesktopPopup { get; set; } = true;   // popup window drawn on your screen
         public bool ObsOverlay { get; set; } = true;     // local web page for an OBS Browser Source
+        public bool ProgressNotifications { get; set; } = true;
+        public string PopupStyle { get; set; } = "classic";
         public int ObsPort { get; set; } = 5757;
         public int SoundVolume { get; set; } = 50;       // 0-100, unlock sound of the desktop popup
         public string PopupPosition { get; set; } = "top-right";   // top-left, top-right, bottom-left, bottom-right
@@ -72,6 +74,8 @@ namespace AchievementTracker
             settings.SteamApiKey ??= "";
             settings.BackupFolder ??= "";
             settings.PopupPosition ??= "";
+            settings.PopupStyle ??= "classic";
+            if (!PopupStyles.IsValid(settings.PopupStyle)) settings.PopupStyle = "classic";
             if (settings.ObsPort < 1024 || settings.ObsPort > 65535) settings.ObsPort = 5757;
             settings.SoundVolume = Math.Max(0, Math.Min(100, settings.SoundVolume));
             settings.PopupSeconds = Math.Max(2, Math.Min(20, settings.PopupSeconds));

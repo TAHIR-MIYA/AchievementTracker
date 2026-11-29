@@ -78,6 +78,10 @@ namespace AchievementTracker
         private readonly string? _rightText;
         private readonly bool _highlight;
         private readonly string _coverAppId;
+        private readonly string? _position;
+        private readonly int? _durationSeconds;
+        private readonly int? _soundVolume;
+        private readonly PopupStylePalette _style;
         private Image? _icon;
         private readonly System.Windows.Forms.Timer _animTimer = new System.Windows.Forms.Timer { Interval = 15 };
         private readonly Stopwatch _clock = new Stopwatch();
@@ -94,13 +98,17 @@ namespace AchievementTracker
             _rightText = data.RightText;
             _highlight = data.Highlight;
             _coverAppId = data.CoverAppId ?? "";
+            _position = data.Position;
+            _durationSeconds = data.DurationSeconds;
+            _soundVolume = data.SoundVolume;
+            _style = PopupStyles.Get(data.Style ?? AppSettings.Current.PopupStyle);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
             this.Text = "AchievementTracker Overlay"; // stable title so capture tools can find it
             this.FormBorderStyle = FormBorderStyle.None;
             this.ShowInTaskbar = false;
             this.StartPosition = FormStartPosition.Manual;
-            this.BackColor = Theme.Surface;
+            this.BackColor = _style.Surface;
             this.Size = new Size(CardWidth, CardHeight);
 
             // Rounded corners: built once.
@@ -179,11 +187,11 @@ namespace AchievementTracker
         private void OverlayWindow_Load(object? sender, EventArgs e)
         {
             Rectangle area = GetTargetScreen().WorkingArea;
-            string position = AppSettings.Current.PopupPosition;
+            string position = _position ?? AppSettings.Current.PopupPosition;
             bool onLeft = position.Contains("left");
             bool onBottom = position.Contains("bottom");
 
-            _holdMs = Math.Max(2, AppSettings.Current.PopupSeconds) * 1000;
+            _holdMs = Math.Max(2, _durationSeconds ?? AppSettings.Current.PopupSeconds) * 1000;
             _left = onLeft ? area.Left + ScreenMargin : area.Right - this.Width - ScreenMargin;
             _shownTop = onBottom ? area.Bottom - this.Height - ScreenMargin : area.Top + ScreenMargin;
             _hiddenTop = onBottom ? area.Bottom : area.Top - this.Height;   // slides in from the screen edge
@@ -227,7 +235,7 @@ namespace AchievementTracker
 
         private void PlaySound()
         {
-            int volume = AppSettings.Current.SoundVolume;
+            int volume = Math.Max(0, Math.Min(100, _soundVolume ?? AppSettings.Current.SoundVolume));
             if (volume <= 0) return;
 
             // The sound lives next to the exe (copied there by the build)
@@ -248,7 +256,7 @@ namespace AchievementTracker
             Theme.Smooth(g);
             Rectangle bounds = new Rectangle(0, 0, Width, Height);
 
-            using (LinearGradientBrush bg = new LinearGradientBrush(bounds, Theme.Raised, Theme.Surface, 90f))
+            using (LinearGradientBrush bg = new LinearGradientBrush(bounds, _style.Raised, _style.Surface, 90f))
             {
                 g.FillRectangle(bg, bounds);
             }
@@ -258,17 +266,17 @@ namespace AchievementTracker
             Theme.DrawCover(g, iconRect, _icon, _achievementName, _coverAppId, 10f);
 
             // Text
-            Theme.DrawText(g, _header, Theme.Small, Theme.Accent, new Rectangle(84, 16, 150, 18));
+            Theme.DrawText(g, _header, Theme.Small, _style.Accent, new Rectangle(84, 16, 150, 18));
             if (_rightText != null)
             {
-                Theme.DrawText(g, _rightText, Theme.Small, _highlight ? Theme.Accent : Theme.Muted, new Rectangle(236, 16, Width - 236 - 16, 18), TextFormatFlags.Right);
+                Theme.DrawText(g, _rightText, Theme.Small, _highlight ? _style.Accent : Theme.Muted, new Rectangle(236, 16, Width - 236 - 16, 18), TextFormatFlags.Right);
             }
             else if (_percent.HasValue)
             {
                 Color rarityColor = Rarity.IsHighlighted(_percent.Value) ? Theme.Accent : Theme.Muted;
                 Theme.DrawText(g, Rarity.Label(_percent.Value), Theme.Small, rarityColor, new Rectangle(236, 16, Width - 236 - 16, 18), TextFormatFlags.Right);
             }
-            Theme.DrawText(g, _achievementName, Theme.Heading, Theme.Text, new Rectangle(84, 34, Width - 84 - 16, 28));
+            Theme.DrawText(g, _achievementName, Theme.Heading, _style.Text, new Rectangle(84, 34, Width - 84 - 16, 28));
 
             // Time bar: drains while the popup is on screen
             long t = _clock.ElapsedMilliseconds;
@@ -277,7 +285,7 @@ namespace AchievementTracker
             if (barWidth > 1)
             {
                 using (GraphicsPath bar = Theme.RoundedRect(new RectangleF(20, Height - 9, barWidth, 3), 1.5f))
-                using (SolidBrush accent = new SolidBrush(Theme.Accent))
+                using (SolidBrush accent = new SolidBrush(_style.Accent))
                 {
                     g.FillPath(accent, bar);
                 }
@@ -286,7 +294,7 @@ namespace AchievementTracker
             // Soft anti-aliased border
             bool ultraRare = _rightText == null && _percent.HasValue && _percent.Value < 5;   // under 5% of players
             using (GraphicsPath outline = Theme.RoundedRect(new RectangleF(1, 1, Width - 2, Height - 2), CornerRadius - 1))
-            using (Pen pen = new Pen(ultraRare ? Theme.Accent : Theme.Border, 2f))
+            using (Pen pen = new Pen(ultraRare ? Theme.Accent : _style.Border, 2f))
             {
                 g.DrawPath(pen, outline);
             }

@@ -27,6 +27,24 @@ namespace AchievementTracker
         // Where the game is installed, when known (from "Detect from .exe")
         public string InstallDir { get; set; } = "";
 
+        public string NotificationPosition { get; set; } = "";
+        public int NotificationSeconds { get; set; }
+        public int? NotificationVolume { get; set; }
+        public string NotificationStyle { get; set; } = "";
+        public bool? ProgressNotifications { get; set; }
+
+        public void NormalizeNotificationSettings()
+        {
+            NotificationPosition ??= "";
+            string[] positions = { "", "top-left", "top-right", "bottom-left", "bottom-right" };
+            NotificationPosition = positions.FirstOrDefault(position =>
+                string.Equals(position, NotificationPosition, StringComparison.OrdinalIgnoreCase)) ?? "";
+            if (!new[] { 0, 3, 5, 8, 12 }.Contains(NotificationSeconds)) NotificationSeconds = 0;
+            if (NotificationVolume.HasValue) NotificationVolume = Math.Max(0, Math.Min(100, NotificationVolume.Value));
+            NotificationStyle ??= "";
+            if (NotificationStyle.Length > 0 && !PopupStyles.IsValid(NotificationStyle)) NotificationStyle = "";
+        }
+
         public override string ToString() => Name;
     }
 
@@ -103,6 +121,7 @@ namespace AchievementTracker
         private Label detailId = null!;
         private FlatButton viewButton = null!;
         private FlatButton removeButton = null!;
+        private FlatButton notificationSettingsButton = null!;
         private Label savesCaption = null!;
         private Label savesStatus = null!;
         private FlatButton findSavesButton = null!;
@@ -614,6 +633,21 @@ namespace AchievementTracker
             removeButton = new FlatButton { Text = "Remove from tracker", Kind = ButtonKind.DangerGhost, Height = 36 };
             removeButton.Click += (s, e) => RemoveSelected();
 
+            notificationSettingsButton = new FlatButton { Text = "Notification settings", Kind = ButtonKind.Secondary, Height = 36 };
+            notificationSettingsButton.Click += (s, e) =>
+            {
+                TrackedGame? selected = SelectedGame;
+                if (selected == null) return;
+                using (GameNotificationSettingsWindow window = new GameNotificationSettingsWindow(selected))
+                {
+                    if (window.ShowDialog(this) == DialogResult.OK)
+                    {
+                        selected.NormalizeNotificationSettings();
+                        SaveGames();
+                    }
+                }
+            };
+
             savesCaption = MakeLabel("Game saves", Theme.Small, Theme.Muted, Theme.Surface);
             savesStatus = new Label { Font = Theme.Small, ForeColor = Theme.TextDim, BackColor = Theme.Surface, AutoEllipsis = true };
 
@@ -639,6 +673,7 @@ namespace AchievementTracker
             card.Controls.Add(detailId);
             card.Controls.Add(viewButton);
             card.Controls.Add(removeButton);
+            card.Controls.Add(notificationSettingsButton);
             card.Controls.Add(savesCaption);
             card.Controls.Add(savesStatus);
             card.Controls.Add(findSavesButton);
@@ -654,11 +689,12 @@ namespace AchievementTracker
                 detailId.SetBounds(160, 50, Math.Max(10, w - 140), 20);
                 viewButton.SetBounds(20, 92, w, 36);
                 removeButton.SetBounds(20, 134, w, 36);
-                savesCaption.Location = new Point(20, 186);
-                savesStatus.SetBounds(20, 206, w, 32);
-                findSavesButton.SetBounds(20, 244, 104, 34);
-                addFolderButton.SetBounds(132, 244, 104, 34);
-                clearFoldersButton.SetBounds(244, 244, 64, 34);
+                notificationSettingsButton.SetBounds(20, 176, w, 36);
+                savesCaption.Location = new Point(20, 224);
+                savesStatus.SetBounds(20, 244, w, 32);
+                findSavesButton.SetBounds(20, 282, 104, 34);
+                addFolderButton.SetBounds(132, 282, 104, 34);
+                clearFoldersButton.SetBounds(244, 282, 64, 34);
             };
             return card;
         }
@@ -762,6 +798,7 @@ namespace AchievementTracker
             detailId.Visible = has;
             viewButton.Visible = has;
             removeButton.Visible = has;
+            notificationSettingsButton.Visible = has;
             savesCaption.Visible = has;
             savesStatus.Visible = has;
             findSavesButton.Visible = has;
@@ -1494,6 +1531,28 @@ namespace AchievementTracker
                 catch { FlashText(copyButton, "Couldn't copy"); }
             };
 
+            Label styleLabel = MakeLabel("Global popup style", Theme.Body, Theme.Text, Theme.Surface);
+            string[] styleValues = PopupStyles.Ids;
+            SegmentedControl stylePicker = new SegmentedControl
+            {
+                Items = new[] { "Classic", "Steam", "PlayStation", "Xbox", "Minimal" }
+            };
+            stylePicker.SelectedIndex = Array.IndexOf(styleValues, settings.PopupStyle);
+            stylePicker.SelectedChanged += (s, e) =>
+            {
+                AppSettings.Current.PopupStyle = styleValues[stylePicker.SelectedIndex];
+                AppSettings.Save();
+            };
+
+            Label progressLabel = MakeLabel("Progress milestones", Theme.Body, Theme.Text, Theme.Surface);
+            Label progressHint = MakeLabel("Notify at 25%, 50%, and 75% of a counter goal", Theme.Small, Theme.Muted, Theme.Surface);
+            ToggleSwitch progressToggle = new ToggleSwitch { Checked = settings.ProgressNotifications };
+            progressToggle.CheckedChanged += (s, e) =>
+            {
+                AppSettings.Current.ProgressNotifications = progressToggle.Checked;
+                AppSettings.Save();
+            };
+
             card.Controls.Add(title);
             card.Controls.Add(desktopLabel);
             card.Controls.Add(desktopHint);
@@ -1508,6 +1567,11 @@ namespace AchievementTracker
             card.Controls.Add(volLabel);
             card.Controls.Add(volValue);
             card.Controls.Add(volumeSlider);
+            card.Controls.Add(progressLabel);
+            card.Controls.Add(progressHint);
+            card.Controls.Add(progressToggle);
+            card.Controls.Add(styleLabel);
+            card.Controls.Add(stylePicker);
             card.Controls.Add(testButton);
             card.Controls.Add(copyButton);
 
@@ -1534,8 +1598,15 @@ namespace AchievementTracker
                 volValue.SetBounds(card.Width - 20 - 60, 322, 60, 22);
                 volumeSlider.SetBounds(20, 348, w, 28);
 
-                testButton.SetBounds(20, 396, 120, 38);
-                copyButton.SetBounds(148, 396, 140, 38);
+                progressLabel.Location = new Point(20, 386);
+                progressHint.Location = new Point(20, 408);
+                progressToggle.Location = new Point(card.Width - 20 - progressToggle.Width, 394);
+
+                styleLabel.Location = new Point(20, 444);
+                stylePicker.SetBounds(20, 468, w, 38);
+
+                testButton.SetBounds(20, 520, 120, 38);
+                copyButton.SetBounds(148, 520, 140, 38);
             };
             return card;
         }
@@ -1737,6 +1808,7 @@ namespace AchievementTracker
                     bool normalized = false;
                     foreach (TrackedGame game in games)
                     {
+                        game.NormalizeNotificationSettings();
                         string appId = game.AppId.Trim();
                         if (appId != game.AppId)
                         {
@@ -1771,6 +1843,7 @@ namespace AchievementTracker
 
             foreach (TrackedGame game in restored)
             {
+                game.NormalizeNotificationSettings();
                 TrackedGame? existing = games.FirstOrDefault(g => g.AppId == game.AppId);
                 if (existing != null) game.Cover = existing.Cover;   // keep covers that are already loaded
             }

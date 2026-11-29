@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 
@@ -9,6 +10,8 @@ namespace AchievementTracker
     {
         public bool Unlocked { get; set; }
         public DateTime? Time { get; set; }   // when it was unlocked (local time), if the file says
+        public double? CurrentProgress { get; set; }
+        public double? MaximumProgress { get; set; }
     }
 
     /// <summary>
@@ -43,6 +46,8 @@ namespace AchievementTracker
         {
             Dictionary<string, AchievementState> result = new Dictionary<string, AchievementState>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, DateTime> times = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, double> currentProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, double> maximumProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (StreamReader sr = new StreamReader(fs))
@@ -73,12 +78,28 @@ namespace AchievementTracker
                         continue;
                     }
 
+                    if (key.Equals("curprogress", StringComparison.OrdinalIgnoreCase) ||
+                        key.Equals("currentprogress", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (TryParseProgress(rawValue, out double current)) currentProgress[section] = current;
+                        continue;
+                    }
+
+                    if (key.Equals("maxprogress", StringComparison.OrdinalIgnoreCase) ||
+                        key.Equals("maximumprogress", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (TryParseProgress(rawValue, out double maximum)) maximumProgress[section] = maximum;
+                        continue;
+                    }
+
                     bool? state = ParseBool(rawValue);
                     if (state == null) continue;
 
                     if (key.Equals("achieved", StringComparison.OrdinalIgnoreCase))
                     {
-                        result[section] = new AchievementState { Unlocked = state.Value };   // block style: the section name is the achievement
+                        if (!result.TryGetValue(section, out AchievementState? achievementState))
+                            result[section] = achievementState = new AchievementState();
+                        achievementState.Unlocked = state.Value;   // block style: the section name is the achievement
                     }
                     else if (!IgnoredKeys.Contains(key) && !key.All(char.IsDigit) &&
                              section.IndexOf("achievement", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -93,6 +114,17 @@ namespace AchievementTracker
             {
                 if (result.TryGetValue(entry.Key, out AchievementState? existing) && existing.Unlocked) existing.Time = entry.Value;
             }
+
+            foreach (string section in currentProgress.Keys.Union(maximumProgress.Keys, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!result.TryGetValue(section, out AchievementState? state))
+                {
+                    if (!IsAchievementSection(section)) continue;
+                    result[section] = state = new AchievementState();
+                }
+                if (currentProgress.TryGetValue(section, out double current)) state.CurrentProgress = current;
+                if (maximumProgress.TryGetValue(section, out double maximum)) state.MaximumProgress = maximum;
+            }
             return result;
         }
 
@@ -101,6 +133,18 @@ namespace AchievementTracker
             if (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
             if (value == "0" || value.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
             return null;
+        }
+
+        private static bool TryParseProgress(string value, out double progress)
+        {
+            return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out progress) &&
+                   !double.IsNaN(progress) && !double.IsInfinity(progress);
+        }
+
+        private static bool IsAchievementSection(string section)
+        {
+            return section.StartsWith("ACH", StringComparison.OrdinalIgnoreCase) ||
+                   section.IndexOf("achievement", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static DateTime? ParseUnixTime(string value)

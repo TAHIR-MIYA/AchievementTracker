@@ -79,8 +79,10 @@ namespace AchievementTracker
                 name = data.Name,
                 icon,
                 percent = data.Percent,
-                pos = settings.PopupPosition,
-                seconds = settings.PopupSeconds,
+                pos = data.Position ?? settings.PopupPosition,
+                seconds = data.DurationSeconds ?? settings.PopupSeconds,
+                volume = data.SoundVolume,
+                style = data.Style ?? settings.PopupStyle,
                 header = data.Header,
                 right = data.RightText,
                 hi = data.Highlight
@@ -228,8 +230,8 @@ namespace AchievementTracker
     position: relative; overflow: hidden;
     display: flex; align-items: center; gap: 16px;
     box-sizing: border-box; width: 420px; height: 84px; padding: 16px;
-    background: linear-gradient(180deg, #232A37, #1A1F29); color: #E8EBF1;
-    border: 2px solid #2F3849; border-radius: 14px;
+    background: var(--card-background, linear-gradient(180deg, #232A37, #1A1F29)); color: var(--card-text, #E8EBF1);
+    border: 2px solid var(--card-border, #2F3849); border-radius: 14px;
     box-shadow: 0 8px 28px rgba(0,0,0,.5);
     transition: transform .45s cubic-bezier(.2,.9,.3,1);
   }
@@ -237,13 +239,13 @@ namespace AchievementTracker
   .card img { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; background: #2A3242; flex: none; }
   .text { flex: 1; min-width: 0; }
   .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  .small { font-size: 12px; font-weight: 600; color: #F2B544; white-space: nowrap; }
+  .small { font-size: 12px; font-weight: 600; color: var(--card-accent, #F2B544); white-space: nowrap; }
   .rare { font-size: 12px; font-weight: 600; color: #8E97AB; white-space: nowrap; }
   .rare.hi { color: #F2B544; }
   .name { font-size: 17px; font-weight: 600; margin-top: 2px;
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bar { position: absolute; left: 18px; right: 18px; bottom: 7px; height: 3px; border-radius: 2px;
-         background: #F2B544; transform-origin: left center;
+         background: var(--card-accent, #F2B544); transform-origin: left center;
          animation: drain 5s linear .45s forwards; }
   @keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 </style>
@@ -257,6 +259,13 @@ namespace AchievementTracker
   const withSound = q.get('sound') === '1';
   const volume = Math.min(1, Math.max(0, parseFloat(q.get('volume') || '0.5')));
   const stage = document.getElementById('stage');
+  const palettes = {
+    classic: { background: 'linear-gradient(180deg, #232A37, #1A1F29)', border: '#2F3849', accent: '#F2B544', text: '#E8EBF1' },
+    steam: { background: 'linear-gradient(180deg, #1B2838, #171D26)', border: '#31506B', accent: '#66C0F4', text: '#F3F4F7' },
+    playstation: { background: 'linear-gradient(180deg, #1D2634, #151A23)', border: '#3D6288', accent: '#55A8FF', text: '#F3F6FB' },
+    xbox: { background: 'linear-gradient(180deg, #1A2B1D, #101A12)', border: '#3D6845', accent: '#80C342', text: '#F2F7F1' },
+    minimal: { background: 'linear-gradient(180deg, #111318, #111318)', border: '#40434A', accent: '#E8EBF1', text: '#E8EBF1' }
+  };
 
   function place(pos) {
     stage.style.left = stage.style.right = stage.style.top = stage.style.bottom = '';
@@ -283,7 +292,13 @@ namespace AchievementTracker
     place(pos);
 
     const card = document.createElement('div');
-    card.className = 'card' + ((typeof a.percent === 'number' && a.percent < 5 && !a.right) ? ' ultra' : '');
+    const palette = palettes[a.style] || palettes.classic;
+    const ultraRare = typeof a.percent === 'number' && a.percent < 5 && !a.right;
+    card.className = 'card' + (ultraRare ? ' ultra' : '');
+    card.style.setProperty('--card-background', palette.background);
+    card.style.setProperty('--card-border', ultraRare ? '#F2B544' : palette.border);
+    card.style.setProperty('--card-accent', palette.accent);
+    card.style.setProperty('--card-text', palette.text);
     card.style.transform = hidden;
 
     const img = document.createElement('img');
@@ -330,7 +345,12 @@ namespace AchievementTracker
     card.getBoundingClientRect();           // force layout so the transition runs
     card.style.transform = 'translateY(0)';
     if (withSound) {
-      try { const au = new Audio('/unlock.mp3'); au.volume = volume; au.play().catch(function () {}); } catch (e) {}
+      try {
+        const eventVolume = typeof a.volume === 'number' ? Math.min(1, Math.max(0, a.volume / 100)) : volume;
+        const au = new Audio('/unlock.mp3');
+        au.volume = eventVolume;
+        au.play().catch(function () {});
+      } catch (e) {}
     }
 
     setTimeout(function () { card.style.transform = hidden; }, seconds * 1000 + 450);

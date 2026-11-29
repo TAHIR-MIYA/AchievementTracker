@@ -1,6 +1,6 @@
 namespace AchievementTracker
 {
-    /// <summary>Everything a popup needs to show: a normal unlock, or a milestone.</summary>
+    /// <summary>Everything a popup needs to show: an unlock, progress milestone, or completion.</summary>
     public class PopupData
     {
         public string Name { get; set; } = "";          // the big line
@@ -10,5 +10,10 @@ namespace AchievementTracker
         public string? RightText { get; set; }          // small text on the right, instead of the rarity
         public bool Highlight { get; set; }             // show RightText in gold
         public string? CoverAppId { get; set; }         // show this game's cover art instead of an icon
+        public string? AppId { get; set; }
+        public string? Position { get; set; }
+        public int? DurationSeconds { get; set; }
+        public int? SoundVolume { get; set; }
+        public string? Style { get; set; }
     }
 }
