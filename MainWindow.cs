@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -31,9 +32,30 @@ namespace AchievementTracker
 
     public class MainWindow : Form
     {
+        private const int WmHotkey = 0x0312;
+        private const int OverlayHotkeyId = 0x4154;
+        private const uint ModControl = 0x0002;
+        private const uint ModShift = 0x0004;
+        private const uint ModNoRepeat = 0x4000;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint virtualKey);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
         private List<TrackedGame> games = new List<TrackedGame>();
         private readonly string gamesFilePath = AppPaths.InBase("tracked_games.json");
         public string SavedApiKey { get; private set; } = "";
+        private GameDetailsWindow? achievementOverlay;
+        private bool overlayHotkeyRegistered;
+        private bool overlayHotkeyWarningShown;
 
         // Header
         private Panel header = null!;
@@ -67,6 +89,8 @@ namespace AchievementTracker
         // Library page
         private RowListBox gameList = null!;
         private Label emptyLabel = null!;
+        private Label gameCountLabel = null!;
+        private ModernTextBox gameSearchInput = null!;
         private ModernTextBox nameInput = null!;
         private ModernTextBox appIdInput = null!;
         private Label lookupHint = null!;
@@ -154,6 +178,8 @@ namespace AchievementTracker
             {
                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
             };
+
+            _ = Handle;
         }
 
         // ------------------------------------------------------------------ small helpers
@@ -269,6 +295,110 @@ namespace AchievementTracker
             settingsTab.Active = page == 3;
         }
 
+        public void ToggleAchievementOverlay()
+        {
+            if (achievementOverlay != null && !achievementOverlay.IsDisposed)
+            {
+                achievementOverlay.Close();
+                achievementOverlay = null;
+                return;
+            }
+
+            IntPtr foreground = GetForegroundWindow();
+            TrackedGame? game = FindForegroundGame(foreground) ?? SelectedGame;
+            if (game == null && games.Count == 1) game = games[0];
+            if (game == null)
+            {
+                MessageBox.Show(this,
+                    "Select a game in the Library, then use Ctrl+Shift+K while playing it to open the achievement overlay.",
+                    "Achievement overlay", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            Screen targetScreen = foreground != IntPtr.Zero ? Screen.FromHandle(foreground) : Screen.FromControl(this);
+            GameDetailsWindow overlay = new GameDetailsWindow(game, SavedApiKey, isOverlay: true, targetScreen: targetScreen);
+            achievementOverlay = overlay;
+            overlay.FormClosed += (s, e) =>
+            {
+                if (ReferenceEquals(achievementOverlay, overlay)) achievementOverlay = null;
+            };
+            overlay.Show();
+        }
+
+        private TrackedGame? FindForegroundGame(IntPtr foreground)
+        {
+            if (foreground == IntPtr.Zero) return null;
+            GetWindowThreadProcessId(foreground, out uint processId);
+            if (processId == 0) return null;
+
+            try
+            {
+                using Process process = Process.GetProcessById((int)processId);
+                string? executable = process.MainModule?.FileName;
+                if (string.IsNullOrWhiteSpace(executable)) return null;
+                string fullExecutable = Path.GetFullPath(executable);
+
+                foreach (TrackedGame game in games)
+                {
+                    if (string.IsNullOrWhiteSpace(game.InstallDir)) continue;
+                    string installDir = Path.GetFullPath(game.InstallDir);
+                    string relative = Path.GetRelativePath(installDir, fullExecutable);
+                    if (relative != ".." &&
+                        !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                        !Path.IsPathRooted(relative))
+                        return game;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException ||
+                                       ex is InvalidOperationException ||
+                                       ex is System.ComponentModel.Win32Exception ||
+                                       ex is UnauthorizedAccessException ||
+                                       ex is IOException)
+            {
+                System.Diagnostics.Debug.WriteLine("Could not identify the foreground game: " + ex.Message);
+            }
+
+            return null;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            overlayHotkeyRegistered = RegisterHotKey(Handle, OverlayHotkeyId, ModControl | ModShift | ModNoRepeat, (uint)Keys.K);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (overlayHotkeyRegistered)
+            {
+                UnregisterHotKey(Handle, OverlayHotkeyId);
+                overlayHotkeyRegistered = false;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmHotkey && m.WParam.ToInt32() == OverlayHotkeyId)
+            {
+                ToggleAchievementOverlay();
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (!overlayHotkeyRegistered && !overlayHotkeyWarningShown)
+            {
+                overlayHotkeyWarningShown = true;
+                MessageBox.Show(this,
+                    "Ctrl+Shift+K is already in use by another application, so the global shortcut couldn't be registered. You can still open or close the overlay from the system tray menu.",
+                    "Achievement overlay shortcut", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
         private void UpdateStatus()
         {
             if (!AppSettings.Current.ObsOverlay) statusPill.SetStatus("OBS overlay is off", Theme.Muted);
@@ -292,7 +422,9 @@ namespace AchievementTracker
             // ---- Left: your games
             CardPanel listCard = NewCard();
             Label listTitle = MakeLabel("Your games", Theme.Heading, Theme.Text, Theme.Surface);
-            listTitle.Location = new Point(20, 16);
+            gameCountLabel = MakeLabel("", Theme.Small, Theme.Muted, Theme.Surface);
+            gameSearchInput = new ModernTextBox { PlaceholderText = "Search games by name or App ID" };
+            gameSearchInput.Inner.TextChanged += (s, e) => RefreshGameListUI();
 
             gameList = new RowListBox { ItemHeight = 64 };
             gameList.DrawItem += GameList_DrawItem;
@@ -309,13 +441,20 @@ namespace AchievementTracker
             };
 
             listCard.Controls.Add(listTitle);
+            listCard.Controls.Add(gameCountLabel);
+            listCard.Controls.Add(gameSearchInput);
             listCard.Controls.Add(gameList);
             listCard.Controls.Add(emptyLabel);
             emptyLabel.BringToFront();
             listCard.Resize += (s, e) =>
             {
-                gameList.SetBounds(10, 52, listCard.Width - 20, Math.Max(10, listCard.Height - 62));
-                emptyLabel.SetBounds(30, 52, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 62));
+                listTitle.Location = new Point(20, 16);
+                gameCountLabel.Location = new Point(listCard.Width - 120, 18);
+                gameCountLabel.Width = 100;
+                gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
+                gameSearchInput.SetBounds(14, 48, listCard.Width - 28, 38);
+                gameList.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
+                emptyLabel.SetBounds(30, 96, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 106));
             };
 
             // ---- Right column: add card + selected-game card
@@ -703,19 +842,33 @@ namespace AchievementTracker
 
         private void RefreshGameListUI(string? selectAppId = null)
         {
+            string? selectedAppId = selectAppId ?? SelectedGame?.AppId;
+            string search = gameSearchInput?.Value.Trim() ?? "";
+            List<TrackedGame> visibleGames = string.IsNullOrEmpty(search)
+                ? games
+                : games.Where(game =>
+                    game.Name.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    game.AppId.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+
             gameList.BeginUpdate();
             gameList.Items.Clear();
-            foreach (TrackedGame game in games) gameList.Items.Add(game);
+            foreach (TrackedGame game in visibleGames) gameList.Items.Add(game);
             gameList.EndUpdate();
 
-            emptyLabel.Visible = games.Count == 0;
+            gameCountLabel.Text = games.Count == visibleGames.Count
+                ? games.Count + (games.Count == 1 ? " game" : " games")
+                : visibleGames.Count + " of " + games.Count + " games";
+            emptyLabel.Text = games.Count == 0
+                ? "No games yet.\nAdd one on the right, or pick the game's .exe and the App ID is found for you."
+                : "No games match \"" + search + "\".";
+            emptyLabel.Visible = visibleGames.Count == 0;
             subtitleLabel.Text = games.Count == 0 ? "No games tracked yet"
                 : games.Count == 1 ? "Watching 1 game"
                 : "Watching " + games.Count + " games";
 
-            if (selectAppId != null)
+            if (selectedAppId != null)
             {
-                int idx = games.FindIndex(g => g.AppId == selectAppId);
+                int idx = visibleGames.FindIndex(g => g.AppId == selectedAppId);
                 if (idx >= 0) gameList.SelectedIndex = idx;
             }
             UpdateDetail();

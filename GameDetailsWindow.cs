@@ -13,12 +13,15 @@ namespace AchievementTracker
 {
     public class AchievementRow
     {
+        public string Key { get; set; } = "";
         public string Name { get; set; } = "";
         public string Description { get; set; } = "";
         public bool Unlocked { get; set; }
         public bool Hidden { get; set; }
         public double? Percent { get; set; }   // share of all Steam players who unlocked it
         public DateTime? UnlockedAt { get; set; }
+        public string IconUrl { get; set; } = "";
+        public string LockedIconUrl { get; set; } = "";
         public string? FallbackIconUrl { get; set; }
         public Image? Icon { get; set; }
     }
@@ -40,19 +43,30 @@ namespace AchievementTracker
         private SegmentedControl filterPicker = null!;
         private Label noResults = null!;
         private Label subtitleLabel = null!;
+        private readonly bool isOverlay;
 
-        public GameDetailsWindow(TrackedGame game, string apiKey)
+        public GameDetailsWindow(TrackedGame game, string apiKey, bool isOverlay = false, Screen? targetScreen = null)
         {
             this.game = game;
             this.apiKey = apiKey;
+            this.isOverlay = isOverlay;
 
-            Text = game.Name + " - Achievements";
-            ClientSize = new Size(900, 640);
-            MinimumSize = new Size(700, 520);
+            Text = game.Name + (isOverlay ? " - Achievement Overlay" : " - Achievements");
+            ClientSize = isOverlay ? new Size(620, 680) : new Size(900, 640);
+            MinimumSize = isOverlay ? new Size(520, 500) : new Size(700, 520);
             BackColor = Theme.Base;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            StartPosition = FormStartPosition.CenterParent;
+            StartPosition = isOverlay ? FormStartPosition.Manual : FormStartPosition.CenterParent;
+            if (isOverlay)
+            {
+                FormBorderStyle = FormBorderStyle.FixedSingle;
+                MaximizeBox = false;
+                ShowInTaskbar = false;
+                TopMost = true;
+                Rectangle area = (targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
+                Location = new Point(Math.Max(area.Left, area.Right - Width - 20), area.Top + 48);
+            }
             DoubleBuffered = true;
             System.Drawing.Icon? appIcon = AppPaths.LoadIcon();
             if (appIcon != null) Icon = appIcon;
@@ -60,6 +74,7 @@ namespace AchievementTracker
 
             InitializeUI();
             LoadAchievementsAsync();
+            if (isOverlay) Program.ProgressChanged += Overlay_ProgressChanged;
         }
 
         private void InitializeUI()
@@ -80,9 +95,9 @@ namespace AchievementTracker
             filterBar.Controls.Add(filterPicker);
             filterBar.Resize += (s, e) =>
             {
-                int pickerWidth = 440;
+                int pickerWidth = Math.Min(440, Math.Max(220, (int)(filterBar.Width * 0.62f)));
                 filterPicker.SetBounds(filterBar.Width - pickerWidth, 0, pickerWidth, 38);
-                searchBox.SetBounds(0, 0, Math.Max(120, Math.Min(360, filterBar.Width - pickerWidth - 16)), 38);
+                searchBox.SetBounds(0, 0, Math.Max(100, filterBar.Width - pickerWidth - 16), 38);
             };
             listArea.Controls.Add(filterBar);
 
@@ -125,7 +140,7 @@ namespace AchievementTracker
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            unlockChart = new UnlockChart { Size = new Size(320, 84), Backdrop = Theme.Surface, Visible = false };
+            unlockChart = new UnlockChart { Size = new Size(isOverlay ? 220 : 320, 84), Backdrop = Theme.Surface, Visible = false };
 
             headerPanel.Controls.Add(ring);
             headerPanel.Controls.Add(titleLabel);
@@ -142,6 +157,64 @@ namespace AchievementTracker
 
             Controls.Add(listArea);
             Controls.Add(headerPanel);
+        }
+
+        private void Overlay_ProgressChanged(object? sender, EventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (IsDisposed) return;
+                    unlockedAchievements.Clear();
+                    unlockTimes.Clear();
+                    ScanLocalEmulatorSaves();
+                    foreach (AchievementRow row in allRows)
+                    {
+                        bool unlocked = unlockedAchievements.Contains(row.Key);
+                        row.UnlockedAt = unlocked && unlockTimes.TryGetValue(row.Key, out DateTime unlockedAt)
+                            ? unlockedAt
+                            : (DateTime?)null;
+                        if (row.Unlocked == unlocked) continue;
+
+                        row.Unlocked = unlocked;
+                        row.Icon?.Dispose();
+                        row.Icon = null;
+                        string iconUrl = unlocked ? row.IconUrl : row.LockedIconUrl;
+                        if (string.IsNullOrWhiteSpace(iconUrl)) iconUrl = row.IconUrl;
+                        if (!string.IsNullOrWhiteSpace(iconUrl))
+                            _ = LoadIconAsync(iconUrl, row, row.FallbackIconUrl);
+                        else
+                            CreatePlaceholderIcon(row);
+                    }
+
+                    int unlockedCount = allRows.Count(row => row.Unlocked);
+                    filterPicker.Items = new[]
+                    {
+                        "All " + allRows.Count,
+                        "Unlocked " + unlockedCount,
+                        "Locked " + (allRows.Count - unlockedCount),
+                        "Recent"
+                    };
+                    allRows = allRows.OrderByDescending(row => row.Unlocked)
+                        .ThenBy(row => row.Hidden && !row.Unlocked).ToList();
+                    ring.Value = allRows.Count == 0 ? 0f : (float)unlockedCount / allRows.Count;
+                    subtitleLabel.Text = unlockedCount + " of " + allRows.Count + " achievements unlocked";
+                    List<DateTime> times = allRows.Where(row => row.UnlockedAt.HasValue)
+                        .Select(row => row.UnlockedAt!.Value).ToList();
+                    unlockChart.Visible = times.Count >= 2;
+                    if (unlockChart.Visible)
+                    {
+                        int days = (int)(times.Max().Date - times.Min().Date).TotalDays + 1;
+                        subtitleLabel.Text += ", over " + days + (days == 1 ? " day" : " days");
+                        unlockChart.Times = times;
+                    }
+                    layoutHeader();
+                    ApplyFilter();
+                }));
+            }
+            catch (InvalidOperationException) { }
         }
 
         private void AchievementList_DrawItem(object? sender, DrawItemEventArgs e)
@@ -350,7 +423,16 @@ namespace AchievementTracker
                     bool isUnlocked = unlockedAchievements.Contains(internalName);
                     if (isUnlocked) unlockedCount++;
 
-                    AchievementRow row = new AchievementRow { Name = displayName, Description = description, Unlocked = isUnlocked, Hidden = isHidden };
+                    AchievementRow row = new AchievementRow
+                    {
+                        Key = internalName,
+                        Name = displayName,
+                        Description = description,
+                        Unlocked = isUnlocked,
+                        Hidden = isHidden,
+                        IconUrl = iconUrl,
+                        LockedIconUrl = iconGrayUrl
+                    };
                     if (Program.TryGetRarity(game.AppId, internalName, out double rarityPercent)) row.Percent = rarityPercent;
                     if (isUnlocked && unlockTimes.TryGetValue(internalName, out DateTime unlockedAt)) row.UnlockedAt = unlockedAt;
                     string targetIcon = isUnlocked ? iconUrl : iconGrayUrl;
@@ -436,7 +518,15 @@ namespace AchievementTracker
                     bool isUnlocked = unlockedAchievements.Contains(internalName);
                     if (isUnlocked) unlockedCount++;
 
-                    AchievementRow row = new AchievementRow { Name = displayName, Description = "", Unlocked = isUnlocked, Hidden = false };
+                    AchievementRow row = new AchievementRow
+                    {
+                        Key = internalName,
+                        Name = displayName,
+                        Description = "",
+                        Unlocked = isUnlocked,
+                        Hidden = false,
+                        IconUrl = iconUrl
+                    };
                     if (Program.TryGetRarity(game.AppId, internalName, out double rarityPercent)) row.Percent = rarityPercent;
                     if (isUnlocked && unlockTimes.TryGetValue(internalName, out DateTime unlockedAt)) row.UnlockedAt = unlockedAt;
 
@@ -632,6 +722,7 @@ namespace AchievementTracker
             List<Image> icons = new List<Image>();
             if (disposing)
             {
+                if (isOverlay) Program.ProgressChanged -= Overlay_ProgressChanged;
                 foreach (AchievementRow row in allRows)
                 {
                     if (row.Icon != null)

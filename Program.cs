@@ -182,6 +182,8 @@ namespace AchievementTracker
 
             trayIcon.ContextMenuStrip.Items.Add("Open Dashboard", null, (s, e) => ShowDashboard());
             trayIcon.ContextMenuStrip.Items.Add("Open Activity", null, (s, e) => ShowDashboard(true));
+            trayIcon.ContextMenuStrip.Items.Add("Toggle achievement overlay (Ctrl+Shift+K)", null,
+                (s, e) => dashboard?.ToggleAchievementOverlay());
             trayIcon.ContextMenuStrip.Items.Add("Test popup", null, (s, e) => ShowTestPopup());
             trayIcon.ContextMenuStrip.Items.Add("Test milestone popup", null, (s, e) => ShowTestMilestone());
             trayIcon.ContextMenuStrip.Items.Add("-");
