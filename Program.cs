@@ -260,13 +260,10 @@ namespace AchievementTracker
                         string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
                         Directory.CreateDirectory(emuDir);
 
-                        // Pre-scan directories to set baseline
-                        string iniPath = Path.Combine(emuDir, "achievements.ini");
-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "remote", "achievements.ini");
-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "achievements");
-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "Stats", "Achievements");
-
-                        ParseIniForBaseline(appId, iniPath);
+                        // Pre-scan the whole folder (any depth, e.g. OnlineFix\<id>\Stats\Achievements.ini)
+                        // so unlocks that already exist are not announced again and count in the Library.
+                        foreach (string iniFile in FindAchievementFiles(emuDir))
+                            ParseIniForBaseline(appId, iniFile);
 
                         // Watch the whole directory including subfolders to catch everything
                         AttachWatcher(emuDir, "*", (s, e) => {
@@ -285,6 +282,22 @@ namespace AchievementTracker
             }
             // After loading all baseline states, notify the UI to refresh progress
             NotifyProgressChanged();
+        }
+
+    // Every achievement/stats file below an emulator folder, whatever its depth or extension.
+        static List<string> FindAchievementFiles(string directory)
+        {
+            List<string> found = new List<string>();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+                {
+                    string name = Path.GetFileName(file).ToLowerInvariant();
+                    if (name.Contains("achievement") || name.Contains("stats")) found.Add(file);
+                }
+            }
+            catch { }
+            return found;
         }
 
     static void AttachWatcher(string directory, string filter, FileSystemEventHandler onChanged)

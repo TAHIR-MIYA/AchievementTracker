@@ -55,7 +55,7 @@ index 0000000..1485f34
 +    }
 +}
 diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
-index b0b5e20..7696722 100644
+index b0b5e20..df41973 100644
 --- a/GameDetailsWindow.cs
 +++ b/GameDetailsWindow.cs
 @@ -296,13 +296,7 @@ namespace AchievementTracker
@@ -73,7 +73,22 @@ index b0b5e20..7696722 100644
          }
  
          private void ScanLocalEmulatorSaves()
-@@ -380,17 +374,21 @@ namespace AchievementTracker
+@@ -318,11 +312,10 @@ namespace AchievementTracker
+             foreach (var folder in Program.GetGseAchievementFolders())
+                 ScanGoldbergFile(Path.Combine(folder.Dir, "achievements.json"), onlyKnownAchievements: true);
+ 
+-            // 2. CODEX, RUNE, FLT, TENOKE, OnlineFix
+-            string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
+-            foreach (string emu in emuFolders)
++            // 2. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix (one shared list)
++            foreach (var source in EmulatorSources.PublicIniRoots)
+             {
+-                string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
++                string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
+                 if (Directory.Exists(emuDir))
+                 {
+                     foreach (string file in Directory.GetFiles(emuDir, "*", SearchOption.AllDirectories))
+@@ -380,17 +373,21 @@ namespace AchievementTracker
          {
              try
              {
@@ -101,10 +116,27 @@ index b0b5e20..7696722 100644
  
                  if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&
 diff --git a/MainWindow.cs b/MainWindow.cs
-index 9f0f68b..2ae2364 100644
+index 9f0f68b..167104e 100644
 --- a/MainWindow.cs
 +++ b/MainWindow.cs
-@@ -201,6 +201,17 @@ namespace AchievementTracker
+@@ -110,6 +110,7 @@ namespace AchievementTracker
+         private readonly List<LibraryGameTile> gameTiles = new List<LibraryGameTile>();
+         private Label emptyLabel = null!;
+         private Label gameCountLabel = null!;
++        private LibraryHero libraryHero = null!;
+         private ModernTextBox gameSearchInput = null!;
+         private ModernTextBox nameInput = null!;
+         private ModernTextBox appIdInput = null!;
+@@ -185,7 +186,7 @@ namespace AchievementTracker
+                 // after an unlock, or when the achievement names finish downloading
+                 try
+                 {
+-                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
++                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); UpdateLibraryHero(); }));
+                 }
+                 catch { }
+             };
+@@ -201,6 +202,17 @@ namespace AchievementTracker
                  try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
              };
  
@@ -114,7 +146,7 @@ index 9f0f68b..2ae2364 100644
 +                try
 +                {
 +                    if (IsHandleCreated && !IsDisposed)
-+                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); }));
++                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); UpdateLibraryHero(); }));
 +                }
 +                catch { }
 +            };
@@ -122,7 +154,38 @@ index 9f0f68b..2ae2364 100644
              _ = Handle;
          }
  
-@@ -838,8 +849,8 @@ namespace AchievementTracker
+@@ -445,6 +457,7 @@ namespace AchievementTracker
+             CardPanel listCard = NewCard();
+             Label listTitle = MakeLabel("Your library", Theme.Heading, Theme.Text, Theme.Surface);
+             gameCountLabel = MakeLabel("", Theme.Small, Theme.Muted, Theme.Surface);
++            libraryHero = new LibraryHero();
+             gameSearchInput = new ModernTextBox { PlaceholderText = "Search games by name or App ID" };
+             gameSearchInput.Inner.TextChanged += (s, e) => RefreshGameListUI();
+ 
+@@ -476,6 +489,7 @@ namespace AchievementTracker
+ 
+             listCard.Controls.Add(listTitle);
+             listCard.Controls.Add(gameCountLabel);
++            listCard.Controls.Add(libraryHero);
+             listCard.Controls.Add(gameSearchInput);
+             listCard.Controls.Add(gameGrid);
+             listCard.Controls.Add(gameList);
+@@ -487,10 +501,11 @@ namespace AchievementTracker
+                 gameCountLabel.Location = new Point(listCard.Width - 120, 18);
+                 gameCountLabel.Width = 100;
+                 gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
+-                gameSearchInput.SetBounds(14, 48, listCard.Width - 28, 38);
+-                gameGrid.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
++                libraryHero.SetBounds(14, 46, listCard.Width - 28, 92);
++                gameSearchInput.SetBounds(14, 148, listCard.Width - 28, 38);
++                gameGrid.SetBounds(10, 196, listCard.Width - 20, Math.Max(10, listCard.Height - 206));
+                 gameList.SetBounds(0, 0, 1, 1);
+-                emptyLabel.SetBounds(30, 96, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 106));
++                emptyLabel.SetBounds(30, 196, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 206));
+                 ResizeGameTiles();
+             };
+ 
+@@ -838,8 +853,8 @@ namespace AchievementTracker
              if (game != null)
              {
                  detailName.Text = game.Name;
@@ -133,7 +196,7 @@ index 9f0f68b..2ae2364 100644
                  detailAvatar.GameName = game.Name;
                  detailAvatar.Seed = game.AppId;
                  detailAvatar.Cover = game.Cover;
-@@ -933,7 +944,7 @@ namespace AchievementTracker
+@@ -933,7 +948,7 @@ namespace AchievementTracker
                  Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
                  using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
                  using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
@@ -142,8 +205,22 @@ index 9f0f68b..2ae2364 100644
                  {
                      g.FillPath(fill, path);
                      g.DrawPath(border, path);
-@@ -945,6 +956,16 @@ namespace AchievementTracker
+@@ -943,8 +958,30 @@ namespace AchievementTracker
+                 Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
+                 Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
  
++                // soft shade at the bottom of the cover so it blends into the card
++                Rectangle shade = new Rectangle(cover.X, cover.Bottom - cover.Height / 2, cover.Width, cover.Height / 2);
++                using (System.Drawing.Drawing2D.GraphicsPath coverPath = Theme.RoundedRect(cover, 8f))
++                using (System.Drawing.Drawing2D.LinearGradientBrush shadeBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
++                    new Rectangle(shade.X, shade.Y - 1, shade.Width, shade.Height + 2),
++                    Color.FromArgb(0, 12, 18, 30), Color.FromArgb(150, 12, 18, 30), 90f))
++                {
++                    g.SetClip(coverPath);
++                    g.FillRectangle(shadeBrush, shade);
++                    g.ResetClip();
++                }
++
                  int textY = cover.Bottom + 8;
                  bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
 +                if (hasProgress && unlocked >= total)
@@ -159,7 +236,7 @@ index 9f0f68b..2ae2364 100644
                  if (hasProgress)
                  {
                      bool complete = unlocked >= total;
-@@ -953,7 +974,10 @@ namespace AchievementTracker
+@@ -953,7 +990,10 @@ namespace AchievementTracker
                      Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
                      Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
                          new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
@@ -171,7 +248,36 @@ index 9f0f68b..2ae2364 100644
                          new Rectangle(12, textY + 22, Width - 24, 16));
  
                      RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
-@@ -1594,7 +1618,7 @@ namespace AchievementTracker
+@@ -1076,6 +1116,28 @@ namespace AchievementTracker
+ 
+             RefreshGameTiles(visibleGames);
+             UpdateDetail();
++            UpdateLibraryHero();
++        }
++
++        // Totals for the banner on top of the Library.
++        private void UpdateLibraryHero()
++        {
++            if (libraryHero == null) return;
++            int unlocked = 0, total = 0, perfect = 0, withData = 0, playSeconds = 0;
++            double percentSum = 0;
++            foreach (TrackedGame game in games.ToList())
++            {
++                playSeconds += SessionTracker.TotalSeconds(game.AppId);
++                if (!Program.GetProgress(game.AppId, out int u, out int t) || t <= 0) continue;
++                unlocked += u;
++                total += t;
++                withData++;
++                percentSum += 100.0 * u / t;
++                if (u >= t) perfect++;
++            }
++            libraryHero.SetStats(unlocked, total, games.Count, perfect,
++                withData > 0 ? (int)Math.Round(percentSum / withData) : 0, playSeconds);
++            libraryHero.Visible = games.Count > 0;
+         }
+ 
+         private void OpenDetails()
+@@ -1594,7 +1656,7 @@ namespace AchievementTracker
  
              TableLayoutPanel layout = NewTable(3, 1);
              layout.Dock = DockStyle.Top;
@@ -180,7 +286,7 @@ index 9f0f68b..2ae2364 100644
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
-@@ -1604,7 +1628,7 @@ namespace AchievementTracker
+@@ -1604,7 +1666,7 @@ namespace AchievementTracker
              right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
@@ -189,7 +295,7 @@ index 9f0f68b..2ae2364 100644
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
              right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
              right.Controls.Add(BuildApiCard(), 0, 0);
-@@ -1803,9 +1827,9 @@ namespace AchievementTracker
+@@ -1803,9 +1865,9 @@ namespace AchievementTracker
              CardPanel card = NewCard();
  
              Label title = MakeLabel("Steam API key", Theme.Heading, Theme.Text, Theme.Surface);
@@ -201,7 +307,7 @@ index 9f0f68b..2ae2364 100644
              apiInput.Value = SavedApiKey;
              apiInput.Submitted += (s, e) => SaveApiKey(null);
  
-@@ -1868,6 +1892,24 @@ namespace AchievementTracker
+@@ -1868,6 +1930,24 @@ namespace AchievementTracker
                  AppSettings.Save();
              };
  
@@ -226,7 +332,7 @@ index 9f0f68b..2ae2364 100644
              FlatButton diagnosticsButton = new FlatButton
              {
                  Text = "Export diagnostics",
-@@ -1905,6 +1947,12 @@ namespace AchievementTracker
+@@ -1905,6 +1985,12 @@ namespace AchievementTracker
              card.Controls.Add(milestoneLabel);
              card.Controls.Add(milestoneHint);
              card.Controls.Add(milestoneToggle);
@@ -239,7 +345,7 @@ index 9f0f68b..2ae2364 100644
              card.Controls.Add(diagnosticsButton);
              card.Resize += (s, e) =>
              {
-@@ -1915,7 +1963,13 @@ namespace AchievementTracker
+@@ -1915,7 +2001,13 @@ namespace AchievementTracker
                  milestoneLabel.Location = new Point(20, 92);
                  milestoneHint.Location = new Point(20, 112);
                  milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
@@ -255,7 +361,7 @@ index 9f0f68b..2ae2364 100644
              return card;
          }
 diff --git a/Program.cs b/Program.cs
-index 6c465be..594f331 100644
+index 6c465be..6bae464 100644
 --- a/Program.cs
 +++ b/Program.cs
 @@ -55,7 +55,7 @@ namespace AchievementTracker
@@ -283,7 +389,7 @@ index 6c465be..594f331 100644
                  OverlayServer.Stop();
                  Environment.Exit(0);
              });
-@@ -253,11 +255,9 @@ namespace AchievementTracker
+@@ -253,20 +255,15 @@ namespace AchievementTracker
                      AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
  
                      // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
@@ -296,8 +402,44 @@ index 6c465be..594f331 100644
 +                        string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
                          Directory.CreateDirectory(emuDir);
  
-                         // Pre-scan directories to set baseline
-@@ -533,7 +533,7 @@ namespace AchievementTracker
+-                        // Pre-scan directories to set baseline
+-                        string iniPath = Path.Combine(emuDir, "achievements.ini");
+-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "remote", "achievements.ini");
+-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "achievements");
+-                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "Stats", "Achievements");
+-
+-                        ParseIniForBaseline(appId, iniPath);
++                        // Pre-scan the whole folder (any depth, e.g. OnlineFix\<id>\Stats\Achievements.ini)
++                        // so unlocks that already exist are not announced again and count in the Library.
++                        foreach (string iniFile in FindAchievementFiles(emuDir))
++                            ParseIniForBaseline(appId, iniFile);
+ 
+                         // Watch the whole directory including subfolders to catch everything
+                         AttachWatcher(emuDir, "*", (s, e) => {
+@@ -287,6 +284,22 @@ namespace AchievementTracker
+             NotifyProgressChanged();
+         }
+ 
++    // Every achievement/stats file below an emulator folder, whatever its depth or extension.
++        static List<string> FindAchievementFiles(string directory)
++        {
++            List<string> found = new List<string>();
++            try
++            {
++                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
++                {
++                    string name = Path.GetFileName(file).ToLowerInvariant();
++                    if (name.Contains("achievement") || name.Contains("stats")) found.Add(file);
++                }
++            }
++            catch { }
++            return found;
++        }
++
+     static void AttachWatcher(string directory, string filter, FileSystemEventHandler onChanged)
+         {
+             FileSystemWatcher watcher = new FileSystemWatcher(directory, filter)
+@@ -533,7 +546,7 @@ namespace AchievementTracker
              {
                  string prefix = appId + "_";
                  int total = achievementNames.Keys.Count(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
@@ -306,7 +448,7 @@ index 6c465be..594f331 100644
  
                  int unlocked = previousState.Count(entry => entry.Value && entry.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                  unlocked = Math.Min(unlocked, total);
-@@ -602,12 +602,7 @@ namespace AchievementTracker
+@@ -602,12 +615,7 @@ namespace AchievementTracker
              string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
              if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
  
@@ -320,7 +462,7 @@ index 6c465be..594f331 100644
              {
                  string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
                  if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
-@@ -676,17 +671,15 @@ namespace AchievementTracker
+@@ -676,17 +684,15 @@ namespace AchievementTracker
  
          static async Task DownloadAllGameData(List<TrackedGame> games, string apiKey)
          {
@@ -341,7 +483,7 @@ index 6c465be..594f331 100644
                  {
                      foreach (var game in games) LoadGseAchievementBaselines(game.AppId);
                      File.WriteAllText(dictionaryPath, JsonSerializer.Serialize(achievementNames, new JsonSerializerOptions { WriteIndented = true }));
-@@ -765,23 +758,27 @@ namespace AchievementTracker
+@@ -765,23 +771,27 @@ namespace AchievementTracker
          {
              try
              {
@@ -384,7 +526,7 @@ index 6c465be..594f331 100644
                      }
                  }
              } catch { }
-@@ -873,6 +870,17 @@ namespace AchievementTracker
+@@ -873,6 +883,17 @@ namespace AchievementTracker
          public static void ShowTestPopup(string? style = null) =>
              ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
  
@@ -861,6 +1003,123 @@ index 0000000..e7b3c8a
 +        }
 +    }
 +}
+diff --git a/UiKit.cs b/UiKit.cs
+index 7270361..776634a 100644
+--- a/UiKit.cs
++++ b/UiKit.cs
+@@ -948,6 +948,112 @@ namespace AchievementTracker
+         }
+     }
+ 
++    /// <summary>
++    /// The banner on top of the Library: overall completion ring, achievement count,
++    /// small stat chips and one overall progress bar.
++    /// </summary>
++    public class LibraryHero : Control
++    {
++        private int unlocked, total, games, perfect, averagePercent, playSeconds;
++        private readonly Font bigFont = Theme.HeadFont(15f);
++        private readonly Font ringFont = Theme.HeadFont(12f);
++
++        public LibraryHero()
++        {
++            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
++            Height = 92;
++        }
++
++        public void SetStats(int unlocked, int total, int games, int perfect, int averagePercent, int playSeconds)
++        {
++            this.unlocked = unlocked;
++            this.total = total;
++            this.games = games;
++            this.perfect = perfect;
++            this.averagePercent = averagePercent;
++            this.playSeconds = playSeconds;
++            Invalidate();
++        }
++
++        protected override void Dispose(bool disposing)
++        {
++            if (disposing) { bigFont.Dispose(); ringFont.Dispose(); }
++            base.Dispose(disposing);
++        }
++
++        private static int DrawChip(Graphics g, string text, int x, int y)
++        {
++            Size size = TextRenderer.MeasureText(text, Theme.Small);
++            Rectangle chip = new Rectangle(x, y, size.Width + 20, 24);
++            using (GraphicsPath path = Theme.RoundedRect(chip, 12f))
++            using (SolidBrush fill = new SolidBrush(Theme.Blend(Theme.Surface, Theme.Base, 0.5f)))
++            using (Pen border = new Pen(Theme.Border))
++            {
++                g.FillPath(fill, path);
++                g.DrawPath(border, path);
++            }
++            Theme.DrawText(g, text, Theme.Small, Theme.TextDim, chip, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
++            return chip.Right + 8;
++        }
++
++        protected override void OnPaint(PaintEventArgs e)
++        {
++            Graphics g = e.Graphics;
++            g.Clear(Theme.Surface);
++            Theme.Smooth(g);
++
++            Rectangle card = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
++            using (GraphicsPath path = Theme.RoundedRect(card, 14f))
++            {
++                using (LinearGradientBrush bg = new LinearGradientBrush(card, Theme.Raised, Theme.Blend(Theme.Raised, Theme.Accent, 0.05f), 0f))
++                    g.FillPath(bg, path);
++                using (Pen border = new Pen(Theme.Blend(Theme.Border, Theme.Accent, 0.20f)))
++                    g.DrawPath(border, path);
++            }
++
++            float fraction = total > 0 ? Math.Min(1f, (float)unlocked / total) : 0f;
++            bool allDone = total > 0 && unlocked >= total;
++            Color ringColor = allDone ? Theme.Good : Theme.Accent;
++
++            RectangleF ring = new RectangleF(20f, 16f, 60f, 60f);
++            using (Pen track = new Pen(Theme.Border, 7f))
++                g.DrawEllipse(track, ring);
++            if (fraction > 0f)
++            {
++                using (Pen arc = new Pen(ringColor, 7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
++                    g.DrawArc(arc, ring, -90f, Math.Min(359.9f, 360f * fraction));
++            }
++            TextRenderer.DrawText(g, (int)Math.Round(fraction * 100) + "%", ringFont,
++                Rectangle.Round(new RectangleF(ring.X - 4f, ring.Y, ring.Width + 8f, ring.Height)), Theme.Text,
++                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
++
++            int left = 104;
++            string headline = total > 0 ? unlocked.ToString("N0") + " of " + total.ToString("N0") + " achievements" : "No achievement data yet";
++            Theme.DrawText(g, headline, bigFont, Theme.Text, new Rectangle(left, 12, Math.Max(10, Width - left - 16), 28));
++
++            int x = left;
++            x = DrawChip(g, games + (games == 1 ? " game" : " games"), x, 42);
++            if (total > 0)
++            {
++                x = DrawChip(g, perfect + " complete", x, 42);
++                x = DrawChip(g, averagePercent + "% average", x, 42);
++            }
++            if (playSeconds >= 60) DrawChip(g, SessionTracker.FormatPlayTime(playSeconds) + " played", x, 42);
++
++            RectangleF track2 = new RectangleF(left, Height - 18, Math.Max(10, Width - left - 20), 5);
++            using (GraphicsPath trackPath = Theme.RoundedRect(track2, 2.5f))
++            using (SolidBrush trackBrush = new SolidBrush(Theme.Border))
++                g.FillPath(trackBrush, trackPath);
++            if (fraction > 0f)
++            {
++                RectangleF fill = new RectangleF(track2.X, track2.Y, Math.Max(5f, track2.Width * fraction), track2.Height);
++                using (GraphicsPath fillPath = Theme.RoundedRect(fill, 2.5f))
++                using (SolidBrush fillBrush = new SolidBrush(ringColor))
++                    g.FillPath(fillBrush, fillPath);
++            }
++        }
++    }
++
+     /// <summary>Static avatar tile (first letter of a game on a coloured square).</summary>
+     public class AvatarBox : Control
+     {
 diff --git a/tracked_games.json b/tracked_games.json
 index 1e17d48..658330a 100644
 --- a/tracked_games.json

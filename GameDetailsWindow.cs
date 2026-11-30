@@ -312,11 +312,10 @@ namespace AchievementTracker
             foreach (var folder in Program.GetGseAchievementFolders())
                 ScanGoldbergFile(Path.Combine(folder.Dir, "achievements.json"), onlyKnownAchievements: true);
 
-            // 2. CODEX, RUNE, FLT, TENOKE, OnlineFix
-            string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
-            foreach (string emu in emuFolders)
+            // 2. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix (one shared list)
+            foreach (var source in EmulatorSources.PublicIniRoots)
             {
-                string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
+                string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
                 if (Directory.Exists(emuDir))
                 {
                     foreach (string file in Directory.GetFiles(emuDir, "*", SearchOption.AllDirectories))

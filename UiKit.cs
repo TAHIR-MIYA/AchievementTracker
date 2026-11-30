@@ -948,6 +948,112 @@ namespace AchievementTracker
         }
     }
 
+    /// <summary>
+    /// The banner on top of the Library: overall completion ring, achievement count,
+    /// small stat chips and one overall progress bar.
+    /// </summary>
+    public class LibraryHero : Control
+    {
+        private int unlocked, total, games, perfect, averagePercent, playSeconds;
+        private readonly Font bigFont = Theme.HeadFont(15f);
+        private readonly Font ringFont = Theme.HeadFont(12f);
+
+        public LibraryHero()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Height = 92;
+        }
+
+        public void SetStats(int unlocked, int total, int games, int perfect, int averagePercent, int playSeconds)
+        {
+            this.unlocked = unlocked;
+            this.total = total;
+            this.games = games;
+            this.perfect = perfect;
+            this.averagePercent = averagePercent;
+            this.playSeconds = playSeconds;
+            Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { bigFont.Dispose(); ringFont.Dispose(); }
+            base.Dispose(disposing);
+        }
+
+        private static int DrawChip(Graphics g, string text, int x, int y)
+        {
+            Size size = TextRenderer.MeasureText(text, Theme.Small);
+            Rectangle chip = new Rectangle(x, y, size.Width + 20, 24);
+            using (GraphicsPath path = Theme.RoundedRect(chip, 12f))
+            using (SolidBrush fill = new SolidBrush(Theme.Blend(Theme.Surface, Theme.Base, 0.5f)))
+            using (Pen border = new Pen(Theme.Border))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            Theme.DrawText(g, text, Theme.Small, Theme.TextDim, chip, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return chip.Right + 8;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Surface);
+            Theme.Smooth(g);
+
+            Rectangle card = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            using (GraphicsPath path = Theme.RoundedRect(card, 14f))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(card, Theme.Raised, Theme.Blend(Theme.Raised, Theme.Accent, 0.05f), 0f))
+                    g.FillPath(bg, path);
+                using (Pen border = new Pen(Theme.Blend(Theme.Border, Theme.Accent, 0.20f)))
+                    g.DrawPath(border, path);
+            }
+
+            float fraction = total > 0 ? Math.Min(1f, (float)unlocked / total) : 0f;
+            bool allDone = total > 0 && unlocked >= total;
+            Color ringColor = allDone ? Theme.Good : Theme.Accent;
+
+            RectangleF ring = new RectangleF(20f, 16f, 60f, 60f);
+            using (Pen track = new Pen(Theme.Border, 7f))
+                g.DrawEllipse(track, ring);
+            if (fraction > 0f)
+            {
+                using (Pen arc = new Pen(ringColor, 7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(arc, ring, -90f, Math.Min(359.9f, 360f * fraction));
+            }
+            TextRenderer.DrawText(g, (int)Math.Round(fraction * 100) + "%", ringFont,
+                Rectangle.Round(new RectangleF(ring.X - 4f, ring.Y, ring.Width + 8f, ring.Height)), Theme.Text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            int left = 104;
+            string headline = total > 0 ? unlocked.ToString("N0") + " of " + total.ToString("N0") + " achievements" : "No achievement data yet";
+            Theme.DrawText(g, headline, bigFont, Theme.Text, new Rectangle(left, 12, Math.Max(10, Width - left - 16), 28));
+
+            int x = left;
+            x = DrawChip(g, games + (games == 1 ? " game" : " games"), x, 42);
+            if (total > 0)
+            {
+                x = DrawChip(g, perfect + " complete", x, 42);
+                x = DrawChip(g, averagePercent + "% average", x, 42);
+            }
+            if (playSeconds >= 60) DrawChip(g, SessionTracker.FormatPlayTime(playSeconds) + " played", x, 42);
+
+            RectangleF track2 = new RectangleF(left, Height - 18, Math.Max(10, Width - left - 20), 5);
+            using (GraphicsPath trackPath = Theme.RoundedRect(track2, 2.5f))
+            using (SolidBrush trackBrush = new SolidBrush(Theme.Border))
+                g.FillPath(trackBrush, trackPath);
+            if (fraction > 0f)
+            {
+                RectangleF fill = new RectangleF(track2.X, track2.Y, Math.Max(5f, track2.Width * fraction), track2.Height);
+                using (GraphicsPath fillPath = Theme.RoundedRect(fill, 2.5f))
+                using (SolidBrush fillBrush = new SolidBrush(ringColor))
+                    g.FillPath(fillBrush, fillPath);
+            }
+        }
+    }
+
     /// <summary>Static avatar tile (first letter of a game on a coloured square).</summary>
     public class AvatarBox : Control
     {

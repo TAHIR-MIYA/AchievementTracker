@@ -110,6 +110,7 @@ namespace AchievementTracker
         private readonly List<LibraryGameTile> gameTiles = new List<LibraryGameTile>();
         private Label emptyLabel = null!;
         private Label gameCountLabel = null!;
+        private LibraryHero libraryHero = null!;
         private ModernTextBox gameSearchInput = null!;
         private ModernTextBox nameInput = null!;
         private ModernTextBox appIdInput = null!;
@@ -185,7 +186,7 @@ namespace AchievementTracker
                 // after an unlock, or when the achievement names finish downloading
                 try
                 {
-                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); UpdateLibraryHero(); }));
                 }
                 catch { }
             };
@@ -207,7 +208,7 @@ namespace AchievementTracker
                 try
                 {
                     if (IsHandleCreated && !IsDisposed)
-                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); }));
+                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); UpdateLibraryHero(); }));
                 }
                 catch { }
             };
@@ -456,6 +457,7 @@ namespace AchievementTracker
             CardPanel listCard = NewCard();
             Label listTitle = MakeLabel("Your library", Theme.Heading, Theme.Text, Theme.Surface);
             gameCountLabel = MakeLabel("", Theme.Small, Theme.Muted, Theme.Surface);
+            libraryHero = new LibraryHero();
             gameSearchInput = new ModernTextBox { PlaceholderText = "Search games by name or App ID" };
             gameSearchInput.Inner.TextChanged += (s, e) => RefreshGameListUI();
 
@@ -487,6 +489,7 @@ namespace AchievementTracker
 
             listCard.Controls.Add(listTitle);
             listCard.Controls.Add(gameCountLabel);
+            listCard.Controls.Add(libraryHero);
             listCard.Controls.Add(gameSearchInput);
             listCard.Controls.Add(gameGrid);
             listCard.Controls.Add(gameList);
@@ -498,10 +501,11 @@ namespace AchievementTracker
                 gameCountLabel.Location = new Point(listCard.Width - 120, 18);
                 gameCountLabel.Width = 100;
                 gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
-                gameSearchInput.SetBounds(14, 48, listCard.Width - 28, 38);
-                gameGrid.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
+                libraryHero.SetBounds(14, 46, listCard.Width - 28, 92);
+                gameSearchInput.SetBounds(14, 148, listCard.Width - 28, 38);
+                gameGrid.SetBounds(10, 196, listCard.Width - 20, Math.Max(10, listCard.Height - 206));
                 gameList.SetBounds(0, 0, 1, 1);
-                emptyLabel.SetBounds(30, 96, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 106));
+                emptyLabel.SetBounds(30, 196, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 206));
                 ResizeGameTiles();
             };
 
@@ -954,6 +958,18 @@ namespace AchievementTracker
                 Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
                 Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
 
+                // soft shade at the bottom of the cover so it blends into the card
+                Rectangle shade = new Rectangle(cover.X, cover.Bottom - cover.Height / 2, cover.Width, cover.Height / 2);
+                using (System.Drawing.Drawing2D.GraphicsPath coverPath = Theme.RoundedRect(cover, 8f))
+                using (System.Drawing.Drawing2D.LinearGradientBrush shadeBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
+                    new Rectangle(shade.X, shade.Y - 1, shade.Width, shade.Height + 2),
+                    Color.FromArgb(0, 12, 18, 30), Color.FromArgb(150, 12, 18, 30), 90f))
+                {
+                    g.SetClip(coverPath);
+                    g.FillRectangle(shadeBrush, shade);
+                    g.ResetClip();
+                }
+
                 int textY = cover.Bottom + 8;
                 bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
                 if (hasProgress && unlocked >= total)
@@ -1100,6 +1116,28 @@ namespace AchievementTracker
 
             RefreshGameTiles(visibleGames);
             UpdateDetail();
+            UpdateLibraryHero();
+        }
+
+        // Totals for the banner on top of the Library.
+        private void UpdateLibraryHero()
+        {
+            if (libraryHero == null) return;
+            int unlocked = 0, total = 0, perfect = 0, withData = 0, playSeconds = 0;
+            double percentSum = 0;
+            foreach (TrackedGame game in games.ToList())
+            {
+                playSeconds += SessionTracker.TotalSeconds(game.AppId);
+                if (!Program.GetProgress(game.AppId, out int u, out int t) || t <= 0) continue;
+                unlocked += u;
+                total += t;
+                withData++;
+                percentSum += 100.0 * u / t;
+                if (u >= t) perfect++;
+            }
+            libraryHero.SetStats(unlocked, total, games.Count, perfect,
+                withData > 0 ? (int)Math.Round(percentSum / withData) : 0, playSeconds);
+            libraryHero.Visible = games.Count > 0;
         }
 
         private void OpenDetails()
