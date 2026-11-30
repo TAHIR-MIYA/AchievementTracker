@@ -14,7 +14,7 @@ AppId={{919CB451-90A5-462A-B8BC-4D7AF0FD718A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-; Installs for the current user only: no administrator prompt, and the app can write its own files next to itself.
+; Installs for the current user only: no administrator prompt; mutable app data is stored in the user's AppData folder.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DisableProgramGroupPage=yes
@@ -55,7 +55,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\{#MyAppExe}"; Description: "Launch {#MyAppName}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Files the app creates by itself next to the exe
+; Clean up cache files left beside the exe by older versions.
 Type: files; Name: "{app}\achievement_dictionary.json"
 Type: files; Name: "{app}\achievement_icons.json"
 Type: files; Name: "{app}\achievement_rarity.json"

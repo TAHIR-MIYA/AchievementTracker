@@ -69,7 +69,7 @@ namespace AchievementTracker
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
         private List<TrackedGame> games = new List<TrackedGame>();
-        private readonly string gamesFilePath = AppPaths.InBase("tracked_games.json");
+        private readonly string gamesFilePath = AppPaths.UserDataFile("tracked_games.json");
         public string SavedApiKey { get; private set; } = "";
         private GameDetailsWindow? achievementOverlay;
         private bool overlayHotkeyRegistered;
@@ -199,6 +199,17 @@ namespace AchievementTracker
             UnlockHistory.Changed += (s, e) =>
             {
                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
+            };
+
+            SessionTracker.Changed += (s, e) =>
+            {
+                // a game just closed: redraw the Library cards so the new play time shows
+                try
+                {
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); }));
+                }
+                catch { }
             };
 
             _ = Handle;
@@ -838,8 +849,8 @@ namespace AchievementTracker
             if (game != null)
             {
                 detailName.Text = game.Name;
-                detailId.Text = "App ID " + game.AppId +
-                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "   " + detailUnlocked + " of " + detailTotal + " unlocked" : "");
+                detailId.Text = "ID " + game.AppId +
+                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "  ·  " + detailUnlocked + " of " + detailTotal : "");
                 detailAvatar.GameName = game.Name;
                 detailAvatar.Seed = game.AppId;
                 detailAvatar.Cover = game.Cover;
@@ -933,7 +944,7 @@ namespace AchievementTracker
                 Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
                 using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
                 using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
-                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : Theme.Border, selected ? 2f : 1f))
+                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : hovered ? Theme.Blend(Theme.Border, Theme.Accent, 0.55f) : Theme.Border, selected ? 2f : 1f))
                 {
                     g.FillPath(fill, path);
                     g.DrawPath(border, path);
@@ -945,6 +956,16 @@ namespace AchievementTracker
 
                 int textY = cover.Bottom + 8;
                 bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
+                if (hasProgress && unlocked >= total)
+                {
+                    // "Complete" badge on the cover of a 100% game
+                    Rectangle badge = new Rectangle(cover.Right - 80, cover.Y + 8, 72, 22);
+                    using (System.Drawing.Drawing2D.GraphicsPath badgePath = Theme.RoundedRect(badge, 11f))
+                    using (SolidBrush badgeFill = new SolidBrush(Theme.Good))
+                        g.FillPath(badgeFill, badgePath);
+                    Theme.DrawText(g, "Complete", Theme.Small, Theme.OnAccent, badge,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
                 if (hasProgress)
                 {
                     bool complete = unlocked >= total;
@@ -953,7 +974,10 @@ namespace AchievementTracker
                     Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
                     Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
                         new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
-                    Theme.DrawText(g, unlocked + " of " + total + " achievements", Theme.Small, Theme.Muted,
+                    int playSeconds = SessionTracker.TotalSeconds(Game.AppId);
+                    string progressText = unlocked + " of " + total + " achievements" +
+                        (playSeconds >= 60 ? "  ·  " + SessionTracker.FormatPlayTime(playSeconds) : "");
+                    Theme.DrawText(g, progressText, Theme.Small, Theme.Muted,
                         new Rectangle(12, textY + 22, Width - 24, 16));
 
                     RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
@@ -1594,7 +1618,7 @@ namespace AchievementTracker
 
             TableLayoutPanel layout = NewTable(3, 1);
             layout.Dock = DockStyle.Top;
-            layout.Height = 610;
+            layout.Height = 716;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
@@ -1604,7 +1628,7 @@ namespace AchievementTracker
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.Controls.Add(BuildApiCard(), 0, 0);
@@ -1803,9 +1827,9 @@ namespace AchievementTracker
             CardPanel card = NewCard();
 
             Label title = MakeLabel("Steam API key", Theme.Heading, Theme.Text, Theme.Surface);
-            Label caption = MakeLabel("Used to fetch achievement names, icons and progress.", Theme.Small, Theme.Muted, Theme.Surface);
+            Label caption = MakeLabel("Optional: a fallback if Steam's keyless list fails.", Theme.Small, Theme.Muted, Theme.Surface);
 
-            apiInput = new ModernTextBox { PlaceholderText = "Paste your Steam Web API key", UseSystemPasswordChar = true };
+            apiInput = new ModernTextBox { PlaceholderText = "Optional API key", UseSystemPasswordChar = true };
             apiInput.Value = SavedApiKey;
             apiInput.Submitted += (s, e) => SaveApiKey(null);
 
@@ -1868,6 +1892,24 @@ namespace AchievementTracker
                 AppSettings.Save();
             };
 
+            Label recapLabel = MakeLabel("Session recap", Theme.Body, Theme.Text, Theme.Surface);
+            Label recapHint = MakeLabel("A popup with play time and unlocks when a game closes", Theme.Small, Theme.Muted, Theme.Surface);
+            ToggleSwitch recapToggle = new ToggleSwitch { Checked = AppSettings.Current.SessionRecap };
+            recapToggle.CheckedChanged += (s, e) =>
+            {
+                AppSettings.Current.SessionRecap = recapToggle.Checked;
+                AppSettings.Save();
+            };
+
+            Label closeBackupLabel = MakeLabel("Back up when a game closes", Theme.Body, Theme.Text, Theme.Surface);
+            Label closeBackupHint = MakeLabel("Needs automatic backup (Backup tab)", Theme.Small, Theme.Muted, Theme.Surface);
+            ToggleSwitch closeBackupToggle = new ToggleSwitch { Checked = AppSettings.Current.BackupWhenGameCloses };
+            closeBackupToggle.CheckedChanged += (s, e) =>
+            {
+                AppSettings.Current.BackupWhenGameCloses = closeBackupToggle.Checked;
+                AppSettings.Save();
+            };
+
             FlatButton diagnosticsButton = new FlatButton
             {
                 Text = "Export diagnostics",
@@ -1905,6 +1947,12 @@ namespace AchievementTracker
             card.Controls.Add(milestoneLabel);
             card.Controls.Add(milestoneHint);
             card.Controls.Add(milestoneToggle);
+            card.Controls.Add(recapLabel);
+            card.Controls.Add(recapHint);
+            card.Controls.Add(recapToggle);
+            card.Controls.Add(closeBackupLabel);
+            card.Controls.Add(closeBackupHint);
+            card.Controls.Add(closeBackupToggle);
             card.Controls.Add(diagnosticsButton);
             card.Resize += (s, e) =>
             {
@@ -1915,7 +1963,13 @@ namespace AchievementTracker
                 milestoneLabel.Location = new Point(20, 92);
                 milestoneHint.Location = new Point(20, 112);
                 milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
-                diagnosticsButton.SetBounds(20, 144, Math.Min(190, card.Width - 40), 34);
+                recapLabel.Location = new Point(20, 140);
+                recapHint.Location = new Point(20, 160);
+                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
+                closeBackupLabel.Location = new Point(20, 188);
+                closeBackupHint.Location = new Point(20, 208);
+                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
+                diagnosticsButton.SetBounds(20, 240, Math.Min(190, card.Width - 40), 34);
             };
             return card;
         }

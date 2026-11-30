@@ -296,13 +296,7 @@ namespace AchievementTracker
         private async void LoadAchievementsAsync()
         {
             ScanLocalEmulatorSaves();
-            if (string.IsNullOrWhiteSpace(apiKey))
-            {
-                if (!await FetchFromLocalData())
-                    subtitleLabel.Text = "Add your Steam API key in Settings to see achievements.";
-                return;
-            }
-            await FetchAndPopulateSteamData();
+            await FetchAndPopulateSteamData();   // works without an API key
         }
 
         private void ScanLocalEmulatorSaves()
@@ -380,17 +374,21 @@ namespace AchievementTracker
         {
             try
             {
-                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
-                HttpResponseMessage response = await httpClient.GetAsync(url);
+                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, game.AppId);
+                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
+                {
+                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
+                    using HttpResponseMessage response = await httpClient.GetAsync(url);
+                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
+                }
 
-                if (!response.IsSuccessStatusCode)
+                if (json == null)
                 {
                     if (await FetchFromLocalData()) return;
-                    subtitleLabel.Text = "Steam rejected the request. Check your API key and the App ID.";
+                    subtitleLabel.Text = "Could not load achievements. Check your internet connection and the App ID.";
                     return;
                 }
 
-                string json = await response.Content.ReadAsStringAsync();
                 using JsonDocument doc = JsonDocument.Parse(json);
 
                 if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&

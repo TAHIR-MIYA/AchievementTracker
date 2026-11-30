@@ -1,25 +1,76 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 
 namespace AchievementTracker
 {
     /// <summary>
-    /// Everything the app ships with (sound, icon, json data) is located next to the .exe,
-    /// never relative to the "current folder" (which changes when a file dialog is used or
-    /// when the exe is started from a shortcut or at login).
+    /// Resolves bundled assets and per-user data independently of the current working directory.
     /// </summary>
     public static class AppPaths
     {
+        private static readonly object AssetGate = new object();
+        private const string AssetResourcePrefix = "AchievementTracker.Assets.";
+
         public static string InBase(string fileName) => Path.Combine(AppContext.BaseDirectory, fileName);
 
-        /// <summary>Finds a bundled file next to the exe (falls back to the current folder). Null if missing.</summary>
+        public static string UserDataDirectory => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AchievementTracker");
+
+        /// <summary>Gets a writable per-user file path, migrating an existing file beside the exe on first use.</summary>
+        public static string UserDataFile(string fileName)
+        {
+            if (!string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
+                throw new ArgumentException("Only a file name can be used for per-user data.", nameof(fileName));
+
+            Directory.CreateDirectory(UserDataDirectory);
+            string destination = Path.Combine(UserDataDirectory, fileName);
+            if (File.Exists(destination)) return destination;
+
+            string legacy = InBase(fileName);
+            if (File.Exists(legacy) &&
+                !string.Equals(Path.GetFullPath(legacy), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    File.Copy(legacy, destination);
+                }
+                catch (IOException) when (File.Exists(destination))
+                {
+                    // A concurrent startup already completed this one-time migration.
+                }
+            }
+
+            return destination;
+        }
+
+        /// <summary>Finds an override beside the exe or current directory, then extracts a bundled asset if present.</summary>
         public static string? FindAsset(string fileName)
         {
             string a = InBase(fileName);
             if (File.Exists(a)) return a;
             string b = Path.Combine(Environment.CurrentDirectory, fileName);
-            return File.Exists(b) ? b : null;
+            if (File.Exists(b)) return b;
+
+            Assembly assembly = typeof(AppPaths).Assembly;
+            using Stream? resource = assembly.GetManifestResourceStream(AssetResourcePrefix + fileName);
+            if (resource == null) return null;
+
+            string version = assembly.GetName().Version?.ToString() ?? "0";
+            string directory = Path.Combine(UserDataDirectory, "assets", version);
+            string destination = Path.Combine(directory, fileName);
+            lock (AssetGate)
+            {
+                if (!File.Exists(destination))
+                {
+                    Directory.CreateDirectory(directory);
+                    using FileStream output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
+                    resource.CopyTo(output);
+                }
+            }
+
+            return destination;
         }
 
         /// <summary>

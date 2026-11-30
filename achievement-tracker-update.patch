@@ -1,0 +1,876 @@
+diff --git a/.gitignore b/.gitignore
+index 4c16a0c..8b6206c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -19,3 +19,7 @@ installer/publish/
+ installer/Output/
+ .vercel
+ .env*
++
++# Build and release output (publish installers through GitHub Releases instead)
++Release/
++InstallerOutput/
+diff --git a/AppSettings.cs b/AppSettings.cs
+index 3bdc814..86f3d69 100644
+--- a/AppSettings.cs
++++ b/AppSettings.cs
+@@ -24,6 +24,8 @@ namespace AchievementTracker
+         public bool ScreenshotOnUnlock { get; set; } = false;   // save a screenshot of the game when something unlocks
+         public string BackupFolder { get; set; } = "";           // where backup zips go (can be inside Google Drive, OneDrive...)
+         public bool AutoBackup { get; set; } = false;
++        public bool SessionRecap { get; set; } = true;           // recap popup (play time, unlocks) when a game closes
++        public bool BackupWhenGameCloses { get; set; } = true;   // with automatic backup on: also back up when a game closes
+         public bool IncludeGameSaves { get; set; } = true;       // also back up the games' own save files
+         public DateTime LastBackupUtc { get; set; } = DateTime.MinValue;
+ 
+diff --git a/EmulatorSources.cs b/EmulatorSources.cs
+new file mode 100644
+index 0000000..1485f34
+--- /dev/null
++++ b/EmulatorSources.cs
+@@ -0,0 +1,25 @@
++using System;
++
++namespace AchievementTracker
++{
++    /// <summary>
++    /// One place that lists the emulator folders the tracker reads.
++    /// To support another INI-style emulator, add one row to PublicIniRoots.
++    /// </summary>
++    public static class EmulatorSources
++    {
++        // Folders below %PUBLIC%\Documents that hold one sub-folder per App ID with achievements.ini / stats.ini.
++        public static readonly (string Label, string Sub)[] PublicIniRoots =
++        {
++            ("CODEX", @"Steam\CODEX"),
++            ("RUNE", @"Steam\RUNE"),
++            ("CPY", @"Steam\CPY"),       // CPY releases use the CODEX emulator and keep the same format
++            ("FLT", @"Steam\FLT"),
++            ("TENOKE", @"Steam\TENOKE"),
++            ("OnlineFix", "OnlineFix")
++        };
++
++        public static string PublicDir =>
++            Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
++    }
++}
+diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
+index b0b5e20..7696722 100644
+--- a/GameDetailsWindow.cs
++++ b/GameDetailsWindow.cs
+@@ -296,13 +296,7 @@ namespace AchievementTracker
+         private async void LoadAchievementsAsync()
+         {
+             ScanLocalEmulatorSaves();
+-            if (string.IsNullOrWhiteSpace(apiKey))
+-            {
+-                if (!await FetchFromLocalData())
+-                    subtitleLabel.Text = "Add your Steam API key in Settings to see achievements.";
+-                return;
+-            }
+-            await FetchAndPopulateSteamData();
++            await FetchAndPopulateSteamData();   // works without an API key
+         }
+ 
+         private void ScanLocalEmulatorSaves()
+@@ -380,17 +374,21 @@ namespace AchievementTracker
+         {
+             try
+             {
+-                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
+-                HttpResponseMessage response = await httpClient.GetAsync(url);
++                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, game.AppId);
++                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
++                {
++                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
++                    using HttpResponseMessage response = await httpClient.GetAsync(url);
++                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
++                }
+ 
+-                if (!response.IsSuccessStatusCode)
++                if (json == null)
+                 {
+                     if (await FetchFromLocalData()) return;
+-                    subtitleLabel.Text = "Steam rejected the request. Check your API key and the App ID.";
++                    subtitleLabel.Text = "Could not load achievements. Check your internet connection and the App ID.";
+                     return;
+                 }
+ 
+-                string json = await response.Content.ReadAsStringAsync();
+                 using JsonDocument doc = JsonDocument.Parse(json);
+ 
+                 if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&
+diff --git a/MainWindow.cs b/MainWindow.cs
+index 9f0f68b..2ae2364 100644
+--- a/MainWindow.cs
++++ b/MainWindow.cs
+@@ -201,6 +201,17 @@ namespace AchievementTracker
+                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
+             };
+ 
++            SessionTracker.Changed += (s, e) =>
++            {
++                // a game just closed: redraw the Library cards so the new play time shows
++                try
++                {
++                    if (IsHandleCreated && !IsDisposed)
++                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); }));
++                }
++                catch { }
++            };
++
+             _ = Handle;
+         }
+ 
+@@ -838,8 +849,8 @@ namespace AchievementTracker
+             if (game != null)
+             {
+                 detailName.Text = game.Name;
+-                detailId.Text = "App ID " + game.AppId +
+-                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "   " + detailUnlocked + " of " + detailTotal + " unlocked" : "");
++                detailId.Text = "ID " + game.AppId +
++                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "  ·  " + detailUnlocked + " of " + detailTotal : "");
+                 detailAvatar.GameName = game.Name;
+                 detailAvatar.Seed = game.AppId;
+                 detailAvatar.Cover = game.Cover;
+@@ -933,7 +944,7 @@ namespace AchievementTracker
+                 Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
+                 using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
+                 using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
+-                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : Theme.Border, selected ? 2f : 1f))
++                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : hovered ? Theme.Blend(Theme.Border, Theme.Accent, 0.55f) : Theme.Border, selected ? 2f : 1f))
+                 {
+                     g.FillPath(fill, path);
+                     g.DrawPath(border, path);
+@@ -945,6 +956,16 @@ namespace AchievementTracker
+ 
+                 int textY = cover.Bottom + 8;
+                 bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
++                if (hasProgress && unlocked >= total)
++                {
++                    // "Complete" badge on the cover of a 100% game
++                    Rectangle badge = new Rectangle(cover.Right - 80, cover.Y + 8, 72, 22);
++                    using (System.Drawing.Drawing2D.GraphicsPath badgePath = Theme.RoundedRect(badge, 11f))
++                    using (SolidBrush badgeFill = new SolidBrush(Theme.Good))
++                        g.FillPath(badgeFill, badgePath);
++                    Theme.DrawText(g, "Complete", Theme.Small, Theme.OnAccent, badge,
++                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
++                }
+                 if (hasProgress)
+                 {
+                     bool complete = unlocked >= total;
+@@ -953,7 +974,10 @@ namespace AchievementTracker
+                     Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
+                     Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
+                         new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
+-                    Theme.DrawText(g, unlocked + " of " + total + " achievements", Theme.Small, Theme.Muted,
++                    int playSeconds = SessionTracker.TotalSeconds(Game.AppId);
++                    string progressText = unlocked + " of " + total + " achievements" +
++                        (playSeconds >= 60 ? "  ·  " + SessionTracker.FormatPlayTime(playSeconds) : "");
++                    Theme.DrawText(g, progressText, Theme.Small, Theme.Muted,
+                         new Rectangle(12, textY + 22, Width - 24, 16));
+ 
+                     RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
+@@ -1594,7 +1618,7 @@ namespace AchievementTracker
+ 
+             TableLayoutPanel layout = NewTable(3, 1);
+             layout.Dock = DockStyle.Top;
+-            layout.Height = 610;
++            layout.Height = 716;
+             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
+             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+@@ -1604,7 +1628,7 @@ namespace AchievementTracker
+             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
+             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
++            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
+             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+             right.Controls.Add(BuildApiCard(), 0, 0);
+@@ -1803,9 +1827,9 @@ namespace AchievementTracker
+             CardPanel card = NewCard();
+ 
+             Label title = MakeLabel("Steam API key", Theme.Heading, Theme.Text, Theme.Surface);
+-            Label caption = MakeLabel("Used to fetch achievement names, icons and progress.", Theme.Small, Theme.Muted, Theme.Surface);
++            Label caption = MakeLabel("Optional: a fallback if Steam's keyless list fails.", Theme.Small, Theme.Muted, Theme.Surface);
+ 
+-            apiInput = new ModernTextBox { PlaceholderText = "Paste your Steam Web API key", UseSystemPasswordChar = true };
++            apiInput = new ModernTextBox { PlaceholderText = "Optional API key", UseSystemPasswordChar = true };
+             apiInput.Value = SavedApiKey;
+             apiInput.Submitted += (s, e) => SaveApiKey(null);
+ 
+@@ -1868,6 +1892,24 @@ namespace AchievementTracker
+                 AppSettings.Save();
+             };
+ 
++            Label recapLabel = MakeLabel("Session recap", Theme.Body, Theme.Text, Theme.Surface);
++            Label recapHint = MakeLabel("A popup with play time and unlocks when a game closes", Theme.Small, Theme.Muted, Theme.Surface);
++            ToggleSwitch recapToggle = new ToggleSwitch { Checked = AppSettings.Current.SessionRecap };
++            recapToggle.CheckedChanged += (s, e) =>
++            {
++                AppSettings.Current.SessionRecap = recapToggle.Checked;
++                AppSettings.Save();
++            };
++
++            Label closeBackupLabel = MakeLabel("Back up when a game closes", Theme.Body, Theme.Text, Theme.Surface);
++            Label closeBackupHint = MakeLabel("Needs automatic backup (Backup tab)", Theme.Small, Theme.Muted, Theme.Surface);
++            ToggleSwitch closeBackupToggle = new ToggleSwitch { Checked = AppSettings.Current.BackupWhenGameCloses };
++            closeBackupToggle.CheckedChanged += (s, e) =>
++            {
++                AppSettings.Current.BackupWhenGameCloses = closeBackupToggle.Checked;
++                AppSettings.Save();
++            };
++
+             FlatButton diagnosticsButton = new FlatButton
+             {
+                 Text = "Export diagnostics",
+@@ -1905,6 +1947,12 @@ namespace AchievementTracker
+             card.Controls.Add(milestoneLabel);
+             card.Controls.Add(milestoneHint);
+             card.Controls.Add(milestoneToggle);
++            card.Controls.Add(recapLabel);
++            card.Controls.Add(recapHint);
++            card.Controls.Add(recapToggle);
++            card.Controls.Add(closeBackupLabel);
++            card.Controls.Add(closeBackupHint);
++            card.Controls.Add(closeBackupToggle);
+             card.Controls.Add(diagnosticsButton);
+             card.Resize += (s, e) =>
+             {
+@@ -1915,7 +1963,13 @@ namespace AchievementTracker
+                 milestoneLabel.Location = new Point(20, 92);
+                 milestoneHint.Location = new Point(20, 112);
+                 milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
+-                diagnosticsButton.SetBounds(20, 144, Math.Min(190, card.Width - 40), 34);
++                recapLabel.Location = new Point(20, 140);
++                recapHint.Location = new Point(20, 160);
++                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
++                closeBackupLabel.Location = new Point(20, 188);
++                closeBackupHint.Location = new Point(20, 208);
++                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
++                diagnosticsButton.SetBounds(20, 240, Math.Min(190, card.Width - 40), 34);
+             };
+             return card;
+         }
+diff --git a/Program.cs b/Program.cs
+index 6c465be..594f331 100644
+--- a/Program.cs
++++ b/Program.cs
+@@ -55,7 +55,7 @@ namespace AchievementTracker
+             ProgressChanged?.Invoke(null, EventArgs.Empty);
+         }
+ 
+-        /// <summary>False if the game's total isn't known yet (the names come from Steam and need your API key).</summary>
++        /// <summary>False if the game's total isn't known yet (the names load from Steam).</summary>
+         public static bool GetProgress(string appId, out int unlocked, out int total)
+         {
+             long now = Environment.TickCount64;
+@@ -146,6 +146,7 @@ namespace AchievementTracker
+ 
+                 dashboard = new MainWindow();
+                 UpdateWatchers(dashboard.GetTrackedGames());
++                SessionTracker.Start();
+ 
+                 TriggerDataDownload(dashboard.GetTrackedGames(), dashboard.SavedApiKey);
+                 StartupManager.RefreshPathIfEnabled();
+@@ -198,6 +199,7 @@ namespace AchievementTracker
+             trayIcon.ContextMenuStrip.Items.Add("Exit Tracker", null, (s, e) =>
+             {
+                 if (trayIcon != null) trayIcon.Visible = false;
++                SessionTracker.Stop();
+                 OverlayServer.Stop();
+                 Environment.Exit(0);
+             });
+@@ -253,11 +255,9 @@ namespace AchievementTracker
+                     AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
+ 
+                     // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
+-                    string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
+-
+-                    foreach (string emu in emuFolders)
++                    foreach (var source in EmulatorSources.PublicIniRoots)
+                     {
+-                        string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
++                        string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
+                         Directory.CreateDirectory(emuDir);
+ 
+                         // Pre-scan directories to set baseline
+@@ -533,7 +533,7 @@ namespace AchievementTracker
+             {
+                 string prefix = appId + "_";
+                 int total = achievementNames.Keys.Count(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+-                if (total < 4) return;   // the names come from Steam (needs your API key); with so few achievements percentages mean little
++                if (total < 4) return;   // the names come from Steam; with so few achievements percentages mean little
+ 
+                 int unlocked = previousState.Count(entry => entry.Value && entry.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+                 unlocked = Math.Min(unlocked, total);
+@@ -602,12 +602,7 @@ namespace AchievementTracker
+             string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
+             if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
+ 
+-            (string Label, string Sub)[] emulators =
+-            {
+-                ("CODEX", @"Steam\CODEX"), ("RUNE", @"Steam\RUNE"), ("FLT", @"Steam\FLT"),
+-                ("TENOKE", @"Steam\TENOKE"), ("OnlineFix", "OnlineFix")
+-            };
+-            foreach (var emulator in emulators)
++            foreach (var emulator in EmulatorSources.PublicIniRoots)
+             {
+                 string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
+                 if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
+@@ -676,17 +671,15 @@ namespace AchievementTracker
+ 
+         static async Task DownloadAllGameData(List<TrackedGame> games, string apiKey)
+         {
+-            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
+-
+             foreach (var game in games)
+             {
+-                if (hasKey) await FetchSteamData(game.AppId, apiKey);
+-                await FetchRarity(game.AppId);   // public data, no key needed
++                await FetchSteamData(game.AppId, apiKey);   // no key needed; the key is only a fallback
++                await FetchRarity(game.AppId);              // public data, no key needed
+             }
+ 
+             try
+             {
+-                if (hasKey)
++                if (games.Count > 0)
+                 {
+                     foreach (var game in games) LoadGseAchievementBaselines(game.AppId);
+                     File.WriteAllText(dictionaryPath, JsonSerializer.Serialize(achievementNames, new JsonSerializerOptions { WriteIndented = true }));
+@@ -765,23 +758,27 @@ namespace AchievementTracker
+         {
+             try
+             {
+-                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
+-                HttpResponseMessage response = await httpClient.GetAsync(url);
+-                if (response.IsSuccessStatusCode)
++                // Keyless first (also gives real descriptions for hidden achievements); the API key is only a fallback.
++                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, appId);
++                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
++                {
++                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
++                    using HttpResponseMessage response = await httpClient.GetAsync(url);
++                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
++                }
++                if (json == null) return;
++
++                using JsonDocument doc = JsonDocument.Parse(json);
++                if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
+                 {
+-                    string json = await response.Content.ReadAsStringAsync();
+-                    using JsonDocument doc = JsonDocument.Parse(json);
+-                    if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
++                    foreach (JsonElement ach in achievementsElement.EnumerateArray())
+                     {
+-                        foreach (JsonElement ach in achievementsElement.EnumerateArray())
+-                        {
+-                            string internalName = ach.GetProperty("name").GetString() ?? "";
+-                            string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
+-                            string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
+-                            
+-                            achievementNames[$"{appId}_{internalName}"] = displayName;
+-                            achievementIcons[$"{appId}_{internalName}"] = iconUrl;
+-                        }
++                        string internalName = ach.GetProperty("name").GetString() ?? "";
++                        string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
++                        string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
++
++                        achievementNames[$"{appId}_{internalName}"] = displayName;
++                        achievementIcons[$"{appId}_{internalName}"] = iconUrl;
+                     }
+                 }
+             } catch { }
+@@ -873,6 +870,17 @@ namespace AchievementTracker
+         public static void ShowTestPopup(string? style = null) =>
+             ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
+ 
++        // Shown by SessionTracker when a game closes.
++        public static void ShowSessionRecap(string appId, string game, string playTime, int unlocks) => ShowPopup(new PopupData
++        {
++            Name = game + ": " + playTime + " played",
++            Header = "Session recap",
++            RightText = unlocks == 0 ? "No unlocks" : unlocks == 1 ? "1 unlock" : unlocks + " unlocks",
++            Highlight = unlocks > 0,
++            CoverAppId = appId,
++            AppId = appId
++        });
++
+         public static void ShowTestMilestone() => ShowPopup(new PopupData
+         {
+             Name = "Test Game: 50% complete",
+diff --git a/README.md b/README.md
+index 1a82b4a..2afc912 100644
+--- a/README.md
++++ b/README.md
+@@ -31,7 +31,7 @@ Because this application is built as a self-contained `.exe`, no installation wi
+ 
+ Add games to the Library with their Steam App IDs. The app does not import your Steam library or require your Steam ID64.
+ 
+-An optional Steam Web API key lets the app load achievement schemas, names, icons, and rarity data for tracked games. To add one:
++Achievement names, descriptions, icons and rarity load from Steam without any setup. An optional Steam Web API key is only used as a fallback if Steam's keyless list is unavailable for a game. To add one:
+ 
+ 1. Get a key from the [Steam Web API key page](https://steamcommunity.com/dev/apikey).
+ 2. Open **Settings** from the app dashboard.
+@@ -97,8 +97,8 @@ Open **Settings** in the app to use the **Test popup** button, switch the **Desk
+ * **Activity:** every unlock is recorded (newest 500 are kept) and listed on the **Activity** tab with the game, time and rarity. Turn on **Screenshot on unlock** to also save a picture of your game to `Pictures\AchievementTracker\<game>\`; double-click an entry to open its screenshot. Screenshots work in Borderless or Windowed mode, in true fullscreen they can come out black.
+ * **Search and filters:** in a game's achievement list, search by name or description and switch between All, Unlocked and Locked.
+ * **Timeline:** each unlocked achievement shows the date you got it, a bar chart in the header shows when you unlocked things (per day, week or month) and how many days it took, and the **Recent** filter lists your unlocks newest first. The dates come from the emulator's own files (`UnlockTime` in CODEX-style files, `earned_time` for Goldberg).
+-* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. It needs your Steam API key, because the totals come from Steam. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
+-* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, so save your Steam API key first. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
++* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. The totals come from Steam's public achievement list, so no API key is needed. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
++* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, which the app loads from Steam by itself. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
+ * **Start with Windows:** turn it on in **Settings, General** (or from the tray menu) and the tracker starts hidden in the tray when you log in, so no unlock is missed. The tray menu also has **Open Activity** and **Test popup**. It uses your own Run list in the registry, so no administrator rights are needed. If you move the app, start it once from its new place and it fixes its own entry.
+ * **Stats and export:** the **Activity** tab shows unlocks this week, your rarest unlock, your most active game and your daily streak, and **Export CSV** saves the whole history as a file Excel opens correctly.
+ * **Diagnostics export:** choose **Settings → General → Export diagnostics** to create a ZIP with app/system status and the tracker's event log. The export excludes the Steam API key, tracked game names and App IDs, save files, screenshots, and configured folder paths.
+diff --git a/SessionTracker.cs b/SessionTracker.cs
+new file mode 100644
+index 0000000..81044e3
+--- /dev/null
++++ b/SessionTracker.cs
+@@ -0,0 +1,344 @@
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Linq;
++using System.Runtime.InteropServices;
++using System.Text;
++using System.Text.Json;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace AchievementTracker
++{
++    public class PlaySession
++    {
++        public string AppId { get; set; } = "";
++        public string GameName { get; set; } = "";
++        public DateTime StartUtc { get; set; }
++        public DateTime EndUtc { get; set; }
++        public int Seconds { get; set; }
++        public int Unlocks { get; set; }
++    }
++
++    /// <summary>
++    /// Notices when a tracked game starts and stops, keeps play time, shows a recap popup and
++    /// (optionally) makes a backup when the game closes. Sessions are saved in
++    /// %APPDATA%\AchievementTracker\play_sessions.json (the newest 1000 are kept).
++    ///
++    /// A running program is matched to a tracked game in this order:
++    ///   1. the game's install folder, when known (Detect from .exe);
++    ///   2. a steam_appid.txt next to the program (or up to 3 folders above it) holding the App ID;
++    ///   3. a folder in the program's path whose name equals the game's name.
++    /// </summary>
++    public static class SessionTracker
++    {
++        private const int PollMilliseconds = 5000;
++        private const int MissesBeforeEnd = 3;      // the game must be gone for about 15 seconds
++        private const int MinimumSeconds = 60;      // shorter runs (launcher checks, crashes) are ignored
++        private const int MaxSessions = 1000;
++
++        private sealed class ActiveSession
++        {
++            public DateTime StartUtc;
++            public DateTime LastSeenUtc;
++            public int Misses;
++            public string GameName = "";
++        }
++
++        private static readonly object Gate = new object();
++        private static readonly Dictionary<string, ActiveSession> active = new Dictionary<string, ActiveSession>();
++        private static readonly Dictionary<int, string?> processCache = new Dictionary<int, string?>();   // process id -> App ID (or null)
++        private static List<PlaySession> sessions = Load();
++        private static Dictionary<string, int> totals = BuildTotals();
++        private static System.Threading.Timer? timer;
++        private static int polling;
++
++        public static event EventHandler? Changed;
++
++        public static string FilePath => Path.Combine(
++            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AchievementTracker", "play_sessions.json");
++
++        public static void Start()
++        {
++            if (timer != null) return;
++            timer = new System.Threading.Timer(_ => Poll(), null, 8000, PollMilliseconds);
++        }
++
++        /// <summary>Called when the app exits: saves any session still running, without popups or backups.</summary>
++        public static void Stop()
++        {
++            timer?.Dispose();
++            timer = null;
++            List<string> ids;
++            lock (Gate) ids = active.Keys.ToList();
++            foreach (string id in ids) End(id, silent: true);
++        }
++
++        /// <summary>Total play time of a game in seconds (0 if never seen running).</summary>
++        public static int TotalSeconds(string appId)
++        {
++            lock (Gate) return totals.TryGetValue(appId, out int seconds) ? seconds : 0;
++        }
++
++        public static string FormatPlayTime(int seconds)
++        {
++            if (seconds < 60) return "under a minute";
++            int hours = seconds / 3600;
++            int minutes = (seconds % 3600) / 60;
++            if (hours == 0) return minutes + "m";
++            return minutes == 0 ? hours + "h" : hours + "h " + minutes + "m";
++        }
++
++        // ------------------------------------------------------------ detection
++
++        private static void Poll()
++        {
++            if (Interlocked.Exchange(ref polling, 1) == 1) return;   // the last poll is still running
++            try
++            {
++                List<TrackedGame> games = Program.GetTrackedGamesSnapshot();
++                HashSet<string> running = FindRunningGames(games);
++                Dictionary<string, string> names = games
++                    .Where(g => g.AppId.Length > 0)
++                    .GroupBy(g => g.AppId)
++                    .ToDictionary(g => g.Key, g => g.First().Name);
++
++                List<string> finished = new List<string>();
++                lock (Gate)
++                {
++                    DateTime now = DateTime.UtcNow;
++                    foreach (string appId in running)
++                    {
++                        if (!active.TryGetValue(appId, out ActiveSession? session))
++                        {
++                            active[appId] = new ActiveSession
++                            {
++                                StartUtc = now,
++                                LastSeenUtc = now,
++                                GameName = names.TryGetValue(appId, out string? n) ? n : "App " + appId
++                            };
++                        }
++                        else
++                        {
++                            session.LastSeenUtc = now;
++                            session.Misses = 0;
++                        }
++                    }
++                    foreach (var pair in active)
++                    {
++                        if (running.Contains(pair.Key)) continue;
++                        pair.Value.Misses++;
++                        if (pair.Value.Misses >= MissesBeforeEnd) finished.Add(pair.Key);
++                    }
++                }
++                foreach (string appId in finished) End(appId, silent: false);
++            }
++            catch (Exception ex)
++            {
++                AppLog.WriteError("session-poll-failed", ex);
++            }
++            finally
++            {
++                Interlocked.Exchange(ref polling, 0);
++            }
++        }
++
++        private static HashSet<string> FindRunningGames(List<TrackedGame> games)
++        {
++            HashSet<string> found = new HashSet<string>();
++            if (games.Count == 0) return found;
++
++            string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
++            Process[] processes = Process.GetProcesses();
++            HashSet<int> alive = new HashSet<int>();
++            try
++            {
++                foreach (Process process in processes)
++                {
++                    int pid = process.Id;
++                    alive.Add(pid);
++
++                    string? appId;
++                    if (!processCache.TryGetValue(pid, out appId))
++                    {
++                        appId = null;
++                        string? path = QueryImagePath(pid);
++                        if (!string.IsNullOrEmpty(path) &&
++                            !path.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase))
++                        {
++                            appId = MatchGame(path, games);
++                        }
++                        processCache[pid] = appId;
++                    }
++                    if (appId != null) found.Add(appId);
++                }
++            }
++            finally
++            {
++                foreach (Process process in processes) process.Dispose();
++            }
++
++            foreach (int pid in processCache.Keys.Where(pid => !alive.Contains(pid)).ToList())
++                processCache.Remove(pid);
++            return found;
++        }
++
++        private static string? MatchGame(string exePath, List<TrackedGame> games)
++        {
++            // 1. the install folder, when it is known
++            foreach (TrackedGame game in games)
++            {
++                if (game.AppId.Length == 0 || string.IsNullOrWhiteSpace(game.InstallDir)) continue;
++                string dir = game.InstallDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
++                if (exePath.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return game.AppId;
++            }
++
++            // 2. steam_appid.txt next to the program or up to three folders above it
++            try
++            {
++                string? folder = Path.GetDirectoryName(exePath);
++                for (int level = 0; level < 4 && !string.IsNullOrEmpty(folder); level++)
++                {
++                    string file = Path.Combine(folder, "steam_appid.txt");
++                    if (File.Exists(file))
++                    {
++                        string id = File.ReadAllText(file).Trim();
++                        if (games.Any(g => g.AppId == id)) return id;
++                    }
++                    folder = Path.GetDirectoryName(folder);
++                }
++            }
++            catch { }
++
++            // 3. a folder in the path that is named like the game
++            string[] parts = exePath.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
++            for (int i = 1; i < parts.Length - 1; i++)
++            {
++                string folderName = Normalize(parts[i]);
++                if (folderName.Length < 4) continue;
++                foreach (TrackedGame game in games)
++                {
++                    if (game.AppId.Length > 0 && Normalize(game.Name) == folderName) return game.AppId;
++                }
++            }
++            return null;
++        }
++
++        private static string Normalize(string text)
++        {
++            StringBuilder sb = new StringBuilder();
++            foreach (char c in text)
++            {
++                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
++            }
++            return sb.ToString();
++        }
++
++        // Reads a program's path without needing admin rights (Process.MainModule fails for many processes).
++        private const uint ProcessQueryLimitedInformation = 0x1000;
++
++        [DllImport("kernel32.dll", SetLastError = true)]
++        private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
++
++        [DllImport("kernel32.dll", SetLastError = true)]
++        private static extern bool CloseHandle(IntPtr handle);
++
++        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
++        private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
++
++        private static string? QueryImagePath(int pid)
++        {
++            IntPtr handle = IntPtr.Zero;
++            try
++            {
++                handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
++                if (handle == IntPtr.Zero) return null;
++                StringBuilder sb = new StringBuilder(1024);
++                int size = sb.Capacity;
++                return QueryFullProcessImageName(handle, 0, sb, ref size) ? sb.ToString(0, size) : null;
++            }
++            catch
++            {
++                return null;
++            }
++            finally
++            {
++                if (handle != IntPtr.Zero) CloseHandle(handle);
++            }
++        }
++
++        // ------------------------------------------------------------ ending a session
++
++        private static void End(string appId, bool silent)
++        {
++            ActiveSession? session;
++            lock (Gate)
++            {
++                if (!active.TryGetValue(appId, out session)) return;
++                active.Remove(appId);
++            }
++
++            int seconds = (int)(session.LastSeenUtc - session.StartUtc).TotalSeconds;
++            if (seconds < MinimumSeconds) return;
++
++            int unlocks = UnlockHistory.Snapshot().Count(e => e.AppId == appId && e.TimeUtc >= session.StartUtc);
++            PlaySession finished = new PlaySession
++            {
++                AppId = appId,
++                GameName = session.GameName,
++                StartUtc = session.StartUtc,
++                EndUtc = session.LastSeenUtc,
++                Seconds = seconds,
++                Unlocks = unlocks
++            };
++
++            lock (Gate)
++            {
++                sessions.Add(finished);
++                if (sessions.Count > MaxSessions) sessions = sessions.Skip(sessions.Count - MaxSessions).ToList();
++                totals = BuildTotals();
++                Save();
++            }
++            AppLog.WriteInfo("session-ended");
++            Changed?.Invoke(null, EventArgs.Empty);
++
++            if (silent) return;
++
++            AppSettings settings = AppSettings.Current;
++            if (settings.SessionRecap)
++                Program.ShowSessionRecap(appId, session.GameName, FormatPlayTime(seconds), unlocks);
++
++            if (settings.BackupWhenGameCloses && settings.AutoBackup && !string.IsNullOrWhiteSpace(settings.BackupFolder))
++                Task.Run(() => BackupService.RunNow(Program.GetTrackedGamesSnapshot()));
++        }
++
++        // ------------------------------------------------------------ storage
++
++        private static List<PlaySession> Load()
++        {
++            try
++            {
++                if (File.Exists(FilePath))
++                    return JsonSerializer.Deserialize<List<PlaySession>>(File.ReadAllText(FilePath)) ?? new List<PlaySession>();
++            }
++            catch { }
++            return new List<PlaySession>();
++        }
++
++        private static Dictionary<string, int> BuildTotals()
++        {
++            return sessions.GroupBy(s => s.AppId).ToDictionary(g => g.Key, g => g.Sum(s => s.Seconds));
++        }
++
++        private static void Save()
++        {
++            try
++            {
++                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
++                File.WriteAllText(FilePath, JsonSerializer.Serialize(sessions, new JsonSerializerOptions { WriteIndented = true }));
++            }
++            catch { }
++        }
++    }
++}
+diff --git a/SteamSchema.cs b/SteamSchema.cs
+new file mode 100644
+index 0000000..e7b3c8a
+--- /dev/null
++++ b/SteamSchema.cs
+@@ -0,0 +1,79 @@
++using System;
++using System.IO;
++using System.Net.Http;
++using System.Text;
++using System.Text.Json;
++using System.Threading.Tasks;
++
++namespace AchievementTracker
++{
++    /// <summary>
++    /// Loads a game's achievement list from Steam without an API key
++    /// (IPlayerService/GetGameAchievements). The answer is converted to the same JSON shape that the
++    /// older key-based GetSchemaForGame call returns, so the rest of the app can read both the same way.
++    /// Unlike the old call, this one also gives real descriptions for hidden achievements.
++    /// </summary>
++    public static class SteamSchema
++    {
++        const string IconBase = "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/";
++
++        /// <summary>Returns the list as legacy-shaped JSON, or null if Steam did not give a usable answer.</summary>
++        public static async Task<string?> TryFetchKeylessAsLegacyJsonAsync(HttpClient client, string appId)
++        {
++            try
++            {
++                if (!uint.TryParse(appId, out _)) return null;
++                string url = $"https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/?appid={appId}&language=english";
++                using HttpResponseMessage response = await client.GetAsync(url);
++                if (!response.IsSuccessStatusCode) return null;
++
++                using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++                if (!doc.RootElement.TryGetProperty("response", out JsonElement body) ||
++                    !body.TryGetProperty("achievements", out JsonElement list) ||
++                    list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0) return null;
++
++                using var stream = new MemoryStream();
++                using (var w = new Utf8JsonWriter(stream))
++                {
++                    w.WriteStartObject();
++                    w.WriteStartObject("game");
++                    w.WriteStartObject("availableGameStats");
++                    w.WriteStartArray("achievements");
++                    foreach (JsonElement a in list.EnumerateArray())
++                    {
++                        string name = Str(a, "internal_name");
++                        if (name.Length == 0) continue;
++                        w.WriteStartObject();
++                        w.WriteString("name", name);
++                        w.WriteString("displayName", Str(a, "localized_name", name));
++                        w.WriteString("description", Str(a, "localized_desc"));
++                        bool hidden = a.TryGetProperty("hidden", out JsonElement h) &&
++                                      (h.ValueKind == JsonValueKind.True || (h.ValueKind == JsonValueKind.Number && h.GetInt32() == 1));
++                        w.WriteNumber("hidden", hidden ? 1 : 0);
++                        string icon = Str(a, "icon");
++                        string gray = Str(a, "icon_gray");
++                        w.WriteString("icon", icon.Length > 0 ? IconBase + appId + "/" + icon : "");
++                        w.WriteString("icongray", gray.Length > 0 ? IconBase + appId + "/" + gray : "");
++                        w.WriteEndObject();
++                    }
++                    w.WriteEndArray();
++                    w.WriteEndObject();
++                    w.WriteEndObject();
++                    w.WriteEndObject();
++                }
++                return Encoding.UTF8.GetString(stream.ToArray());
++            }
++            catch
++            {
++                return null;   // offline, blocked or an unexpected answer: the caller falls back
++            }
++        }
++
++        static string Str(JsonElement element, string property, string fallback = "")
++        {
++            return element.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.String
++                ? value.GetString() ?? fallback
++                : fallback;
++        }
++    }
++}
+diff --git a/tracked_games.json b/tracked_games.json
+index 1e17d48..658330a 100644
+--- a/tracked_games.json
++++ b/tracked_games.json
+@@ -13,7 +13,7 @@
+   },
+   {
+     "Name": "sekiro",
+-    "AppId": "12698591"
++    "AppId": "814380"
+   },
+   {
+     "Name": "eldenring",

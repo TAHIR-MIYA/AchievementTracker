@@ -12,8 +12,8 @@ namespace AchievementTracker
 {
     class Program
     {
-        static string dictionaryPath = AppPaths.InBase("achievement_dictionary.json");
-        static string iconsPath = AppPaths.InBase("achievement_icons.json");
+        static string dictionaryPath = AppPaths.UserDataFile("achievement_dictionary.json");
+        static string iconsPath = AppPaths.UserDataFile("achievement_icons.json");
 
         public static ConcurrentDictionary<string, string> achievementNames = new ConcurrentDictionary<string, string>();
         public static ConcurrentDictionary<string, string> achievementIcons = new ConcurrentDictionary<string, string>();
@@ -55,7 +55,7 @@ namespace AchievementTracker
             ProgressChanged?.Invoke(null, EventArgs.Empty);
         }
 
-        /// <summary>False if the game's total isn't known yet (the names come from Steam and need your API key).</summary>
+        /// <summary>False if the game's total isn't known yet (the names load from Steam).</summary>
         public static bool GetProgress(string appId, out int unlocked, out int total)
         {
             long now = Environment.TickCount64;
@@ -92,7 +92,7 @@ namespace AchievementTracker
             suppressAlertsUntil = DateTime.UtcNow.AddSeconds(seconds);
         }
 
-        static string rarityPath = AppPaths.InBase("achievement_rarity.json");
+        static string rarityPath = AppPaths.UserDataFile("achievement_rarity.json");
         static ConcurrentDictionary<string, double> achievementRarity = new ConcurrentDictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         static ConcurrentDictionary<string, bool> previousState = new ConcurrentDictionary<string, bool>();   // watchers run on several threads
         static ConcurrentDictionary<string, int> progressMilestones = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -146,6 +146,7 @@ namespace AchievementTracker
 
                 dashboard = new MainWindow();
                 UpdateWatchers(dashboard.GetTrackedGames());
+                SessionTracker.Start();
 
                 TriggerDataDownload(dashboard.GetTrackedGames(), dashboard.SavedApiKey);
                 StartupManager.RefreshPathIfEnabled();
@@ -198,6 +199,7 @@ namespace AchievementTracker
             trayIcon.ContextMenuStrip.Items.Add("Exit Tracker", null, (s, e) =>
             {
                 if (trayIcon != null) trayIcon.Visible = false;
+                SessionTracker.Stop();
                 OverlayServer.Stop();
                 Environment.Exit(0);
             });
@@ -253,11 +255,9 @@ namespace AchievementTracker
                     AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
 
                     // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
-                    string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
-
-                    foreach (string emu in emuFolders)
+                    foreach (var source in EmulatorSources.PublicIniRoots)
                     {
-                        string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
+                        string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
                         Directory.CreateDirectory(emuDir);
 
                         // Pre-scan directories to set baseline
@@ -533,7 +533,7 @@ namespace AchievementTracker
             {
                 string prefix = appId + "_";
                 int total = achievementNames.Keys.Count(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                if (total < 4) return;   // the names come from Steam (needs your API key); with so few achievements percentages mean little
+                if (total < 4) return;   // the names come from Steam; with so few achievements percentages mean little
 
                 int unlocked = previousState.Count(entry => entry.Value && entry.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                 unlocked = Math.Min(unlocked, total);
@@ -602,12 +602,7 @@ namespace AchievementTracker
             string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
             if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
 
-            (string Label, string Sub)[] emulators =
-            {
-                ("CODEX", @"Steam\CODEX"), ("RUNE", @"Steam\RUNE"), ("FLT", @"Steam\FLT"),
-                ("TENOKE", @"Steam\TENOKE"), ("OnlineFix", "OnlineFix")
-            };
-            foreach (var emulator in emulators)
+            foreach (var emulator in EmulatorSources.PublicIniRoots)
             {
                 string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
                 if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
@@ -676,17 +671,15 @@ namespace AchievementTracker
 
         static async Task DownloadAllGameData(List<TrackedGame> games, string apiKey)
         {
-            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
-
             foreach (var game in games)
             {
-                if (hasKey) await FetchSteamData(game.AppId, apiKey);
-                await FetchRarity(game.AppId);   // public data, no key needed
+                await FetchSteamData(game.AppId, apiKey);   // no key needed; the key is only a fallback
+                await FetchRarity(game.AppId);              // public data, no key needed
             }
 
             try
             {
-                if (hasKey)
+                if (games.Count > 0)
                 {
                     foreach (var game in games) LoadGseAchievementBaselines(game.AppId);
                     File.WriteAllText(dictionaryPath, JsonSerializer.Serialize(achievementNames, new JsonSerializerOptions { WriteIndented = true }));
@@ -765,23 +758,27 @@ namespace AchievementTracker
         {
             try
             {
-                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
-                HttpResponseMessage response = await httpClient.GetAsync(url);
-                if (response.IsSuccessStatusCode)
+                // Keyless first (also gives real descriptions for hidden achievements); the API key is only a fallback.
+                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, appId);
+                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
                 {
-                    string json = await response.Content.ReadAsStringAsync();
-                    using JsonDocument doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
+                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
+                    using HttpResponseMessage response = await httpClient.GetAsync(url);
+                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
+                }
+                if (json == null) return;
+
+                using JsonDocument doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
+                {
+                    foreach (JsonElement ach in achievementsElement.EnumerateArray())
                     {
-                        foreach (JsonElement ach in achievementsElement.EnumerateArray())
-                        {
-                            string internalName = ach.GetProperty("name").GetString() ?? "";
-                            string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
-                            string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
-                            
-                            achievementNames[$"{appId}_{internalName}"] = displayName;
-                            achievementIcons[$"{appId}_{internalName}"] = iconUrl;
-                        }
+                        string internalName = ach.GetProperty("name").GetString() ?? "";
+                        string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
+                        string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
+
+                        achievementNames[$"{appId}_{internalName}"] = displayName;
+                        achievementIcons[$"{appId}_{internalName}"] = iconUrl;
                     }
                 }
             } catch { }
@@ -872,6 +869,17 @@ namespace AchievementTracker
 
         public static void ShowTestPopup(string? style = null) =>
             ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
+
+        // Shown by SessionTracker when a game closes.
+        public static void ShowSessionRecap(string appId, string game, string playTime, int unlocks) => ShowPopup(new PopupData
+        {
+            Name = game + ": " + playTime + " played",
+            Header = "Session recap",
+            RightText = unlocks == 0 ? "No unlocks" : unlocks == 1 ? "1 unlock" : unlocks + " unlocks",
+            Highlight = unlocks > 0,
+            CoverAppId = appId,
+            AppId = appId
+        });
 
         public static void ShowTestMilestone() => ShowPopup(new PopupData
         {

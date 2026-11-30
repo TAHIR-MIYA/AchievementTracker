@@ -110,9 +110,9 @@ namespace AchievementTracker
 
                 using (ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
                 {
-                    int gameListAdded = AddFile(zip, AppPaths.InBase("tracked_games.json"), "tracker/tracked_games.json");
+                    int gameListAdded = AddFile(zip, AppPaths.UserDataFile("tracked_games.json"), "tracker/tracked_games.json");
                     if (gameListAdded > 0)
-                        items.Add(new BackupItem { Kind = "gamelist", EntryRoot = "tracker/tracked_games.json", Original = AppPaths.InBase("tracked_games.json"), IsFile = true });
+                        items.Add(new BackupItem { Kind = "gamelist", EntryRoot = "tracker/tracked_games.json", Original = AppPaths.UserDataFile("tracked_games.json"), IsFile = true });
                     int historyAdded = AddFile(zip, UnlockHistory.FilePath, "tracker/unlock_history.json");
                     if (historyAdded > 0)
                         items.Add(new BackupItem { Kind = "history", EntryRoot = "tracker/unlock_history.json", Original = UnlockHistory.FilePath, IsFile = true });
@@ -361,7 +361,7 @@ namespace AchievementTracker
             text.AppendLine("3. Use Restore from backup in the app to choose which files and settings to restore.");
             text.AppendLine("   The Steam API key is not included and is preserved from your current settings.");
             text.AppendLine("4. To restore manually, copy the contents of \"saves\" and \"achievements\" to the source folders listed below.");
-            text.AppendLine("   Copy tracked_games.json next to the .exe, and unlock_history.json and settings.json to");
+            text.AppendLine("   Copy tracked_games.json, unlock_history.json and settings.json to");
             text.AppendLine("   %APPDATA%\\AchievementTracker\\.");
             text.AppendLine();
             text.AppendLine("GAME SAVES AND ACHIEVEMENT FILES");

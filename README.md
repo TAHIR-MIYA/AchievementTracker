@@ -17,13 +17,13 @@ A lightweight, standalone Windows desktop application that provides a universal,
 
 ## 🚀 Installation Guide
 
-Because this application is built as a self-contained `.exe`, no installation wizards or framework downloads are required.
+The portable release is a single self-contained `.exe`; no installer or separate .NET download is required.
 
-1. Navigate to the [Releases](../../releases) tab on the right side of this repository.
-2. Download the latest `AchievementTracker_vX.X.zip`.
-3. Extract the `.zip` file into a dedicated folder on your PC (e.g., `C:\Games\AchievementTracker\`).
-4. **Crucial:** Ensure `AchievementTracker.exe`, `app_icon.ico`, and `unlock.mp3` remain in the exact same folder.
-5. Double-click `AchievementTracker.exe` to launch the application. The app will minimize to your System Tray (bottom right of your taskbar).
+1. Download `AchievementTracker.exe` from the [latest GitHub release](../../releases/latest).
+2. Save it somewhere you can keep it, such as `C:\Games\AchievementTracker\`.
+3. Double-click `AchievementTracker.exe` to launch the app. It minimizes to the System Tray (bottom right of your taskbar).
+
+The app stores your game list, settings, and cached achievement data in `%APPDATA%\AchievementTracker`, so it can run from a read-only folder and the single EXE can be replaced during updates. Data beside the EXE from older versions is migrated on first launch.
 
 ---
 
@@ -31,7 +31,7 @@ Because this application is built as a self-contained `.exe`, no installation wi
 
 Add games to the Library with their Steam App IDs. The app does not import your Steam library or require your Steam ID64.
 
-An optional Steam Web API key lets the app load achievement schemas, names, icons, and rarity data for tracked games. To add one:
+Achievement names, descriptions, icons and rarity load from Steam without any setup. An optional Steam Web API key is only used as a fallback if Steam's keyless list is unavailable for a game. To add one:
 
 1. Get a key from the [Steam Web API key page](https://steamcommunity.com/dev/apikey).
 2. Open **Settings** from the app dashboard.
@@ -53,10 +53,10 @@ The application monitors your designated local achievements file for state chang
 
 ### Customizing the Audio and Icon
 The application is designed to be modular. You can inject your own assets without recompiling the code:
-* **Custom Sound:** Replace `unlock.mp3` in the application folder with any other `.mp3` file. You **must** rename your new file to exactly `unlock.mp3`.
-* **Custom UI Icon:** Replace `app_icon.ico` with any other `.ico` file. You **must** rename your new file to exactly `app_icon.ico`. 
+* **Custom Sound:** Place an `.mp3` file named `unlock.mp3` beside the application to override the bundled sound.
+* **Custom UI Icon:** Place an `.ico` file named `app_icon.ico` beside the application to override the tray/window icon.
 
-*(Restart the application after changing assets to clear the memory cache).*
+*(Restart the application after changing assets to clear the memory cache.)*
 
 ---
 
@@ -97,8 +97,8 @@ Open **Settings** in the app to use the **Test popup** button, switch the **Desk
 * **Activity:** every unlock is recorded (newest 500 are kept) and listed on the **Activity** tab with the game, time and rarity. Turn on **Screenshot on unlock** to also save a picture of your game to `Pictures\AchievementTracker\<game>\`; double-click an entry to open its screenshot. Screenshots work in Borderless or Windowed mode, in true fullscreen they can come out black.
 * **Search and filters:** in a game's achievement list, search by name or description and switch between All, Unlocked and Locked.
 * **Timeline:** each unlocked achievement shows the date you got it, a bar chart in the header shows when you unlocked things (per day, week or month) and how many days it took, and the **Recent** filter lists your unlocks newest first. The dates come from the emulator's own files (`UnlockTime` in CODEX-style files, `earned_time` for Goldberg).
-* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. It needs your Steam API key, because the totals come from Steam. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
-* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, so save your Steam API key first. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
+* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. The totals come from Steam's public achievement list, so no API key is needed. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
+* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, which the app loads from Steam by itself. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
 * **Start with Windows:** turn it on in **Settings, General** (or from the tray menu) and the tracker starts hidden in the tray when you log in, so no unlock is missed. The tray menu also has **Open Activity** and **Test popup**. It uses your own Run list in the registry, so no administrator rights are needed. If you move the app, start it once from its new place and it fixes its own entry.
 * **Stats and export:** the **Activity** tab shows unlocks this week, your rarest unlock, your most active game and your daily streak, and **Export CSV** saves the whole history as a file Excel opens correctly.
 * **Diagnostics export:** choose **Settings → General → Export diagnostics** to create a ZIP with app/system status and the tracker's event log. The export excludes the Steam API key, tracked game names and App IDs, save files, screenshots, and configured folder paths.
@@ -128,7 +128,8 @@ If you wish to fork this repository and compile the binary yourself, follow thes
 1. Clone the repository: `git clone https://github.com/TAHIR-MIYA/AchievementTracker.git`
 2. Open the directory in VS Code.
 3. Open a new Terminal (`Ctrl + ~`).
-4. Run the production build command to bundle the runtime and trim dependencies:
+4. Run the publish script to create one self-contained Windows x64 EXE:
    ```bash
-   dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-5. Your compiled .exe will be generated in /bin/Release/net8.0-windows/win-x64/publish/.
+   .\publish-single-file.ps1 -Version 1.7.0
+   ```
+5. The script verifies that `Release\single-file\` contains only `AchievementTracker.exe`. Upload that EXE as an asset on a GitHub Release; the website's download button already points to the latest release.

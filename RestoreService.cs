@@ -161,7 +161,7 @@ namespace AchievementTracker
 
         private static string GetRestoreTarget(BackupItem item)
         {
-            if (item.Kind == "gamelist") return AppPaths.InBase("tracked_games.json");
+            if (item.Kind == "gamelist") return AppPaths.UserDataFile("tracked_games.json");
             if (item.Kind == "history") return UnlockHistory.FilePath;
             if (item.Kind == "settings") return AppSettings.SettingsPath;
 
@@ -188,7 +188,7 @@ namespace AchievementTracker
         private static bool IsAllowedTarget(string fullPath, BackupItem item, List<TrackedGame> games)
         {
             if (item.Kind == "gamelist")
-                return item.IsFile && IsSamePath(fullPath, AppPaths.InBase("tracked_games.json"));
+                return item.IsFile && IsSamePath(fullPath, AppPaths.UserDataFile("tracked_games.json"));
             if (item.Kind == "history")
                 return item.IsFile && IsSamePath(fullPath, UnlockHistory.FilePath);
             if (item.Kind == "settings")

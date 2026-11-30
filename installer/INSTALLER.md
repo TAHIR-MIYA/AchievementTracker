@@ -23,6 +23,7 @@ You do this once on your own PC. The result is a single file, `AchievementTracke
 * Offers a Start menu shortcut (always), a desktop shortcut and Start with Windows (choices on the setup page).
 * Closes a running copy before installing, so updating over an old version just works.
 * Never ships your own game list or cached data, and an update never overwrites a user's data.
+* Stores the game list, settings, and caches under `%APPDATA%\AchievementTracker`; older data beside the executable is migrated on first launch.
 * Uninstalls cleanly and asks whether to also delete the user's data (default: keep it).
 
 ## Things to know

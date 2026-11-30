@@ -24,6 +24,8 @@ namespace AchievementTracker
         public bool ScreenshotOnUnlock { get; set; } = false;   // save a screenshot of the game when something unlocks
         public string BackupFolder { get; set; } = "";           // where backup zips go (can be inside Google Drive, OneDrive...)
         public bool AutoBackup { get; set; } = false;
+        public bool SessionRecap { get; set; } = true;           // recap popup (play time, unlocks) when a game closes
+        public bool BackupWhenGameCloses { get; set; } = true;   // with automatic backup on: also back up when a game closes
         public bool IncludeGameSaves { get; set; } = true;       // also back up the games' own save files
         public DateTime LastBackupUtc { get; set; } = DateTime.MinValue;
 

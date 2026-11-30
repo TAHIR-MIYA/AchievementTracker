@@ -10,13 +10,15 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
-  <!-- Files the app needs next to the .exe (also copied by "dotnet publish") -->
+  <!-- Assets and mutable data stay available beside the app during development, but not in release publishing. -->
   <ItemGroup>
-    <None Update="unlock.mp3" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="app_icon.ico" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="achievement_dictionary.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="achievement_icons.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="tracked_games.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="unlock.mp3" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="app_icon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="achievement_dictionary.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="achievement_icons.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="achievement_rarity.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="tracked_games.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <EmbeddedResource Include="unlock.mp3" LogicalName="AchievementTracker.Assets.unlock.mp3" />
   </ItemGroup>
 
 </Project>
