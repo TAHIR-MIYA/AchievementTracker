@@ -512,7 +512,7 @@ namespace AchievementTracker
             // ---- Right column: add card + selected-game card
             TableLayoutPanel right = NewTable(1, 3);
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 200));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 252));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -562,6 +562,12 @@ namespace AchievementTracker
             FlatButton detectButton = new FlatButton { Text = "Detect from .exe", Kind = ButtonKind.Secondary };
             detectButton.Click += (s, e) => AutoDetect(detectButton);
 
+            FlatButton smartFindButton = new FlatButton { Text = "Smart Find: look for games on this PC", Kind = ButtonKind.Secondary };
+            smartFindButton.Click += (s, e) =>
+            {
+                using (SmartFindWindow window = new SmartFindWindow(this)) window.ShowDialog(this);
+            };
+
             card.Controls.Add(title);
             card.Controls.Add(nameCaption);
             card.Controls.Add(idCaption);
@@ -570,6 +576,7 @@ namespace AchievementTracker
             card.Controls.Add(lookupHint);
             card.Controls.Add(addButton);
             card.Controls.Add(detectButton);
+            card.Controls.Add(smartFindButton);
 
             card.Resize += (s, e) =>
             {
@@ -583,6 +590,7 @@ namespace AchievementTracker
                 lookupHint.SetBounds(20, 114, w, 18);
                 addButton.SetBounds(20, 142, 112, 38);
                 detectButton.SetBounds(140, 142, 152, 38);
+                smartFindButton.SetBounds(20, 190, w, 38);
             };
             return card;
         }
@@ -1191,6 +1199,25 @@ namespace AchievementTracker
             SetLookupHint("", Theme.Muted);
             nameInput.Value = "";
             appIdInput.Value = "";
+            Program.UpdateWatchers(games);
+            Program.TriggerDataDownload(games, SavedApiKey);
+        }
+
+        // Used by Smart Find: adds several games at once.
+        public void AddFoundGames(IEnumerable<(string Name, string AppId)> found)
+        {
+            string? lastId = null;
+            foreach (var item in found)
+            {
+                if (item.AppId.Length == 0 || games.Any(g => g.AppId == item.AppId)) continue;
+                TrackedGame newGame = new TrackedGame { Name = item.Name, AppId = item.AppId };
+                games.Add(newGame);
+                LoadCoverInBackground(newGame);
+                lastId = item.AppId;
+            }
+            if (lastId == null) return;
+            SaveGames();
+            RefreshGameListUI(lastId);
             Program.UpdateWatchers(games);
             Program.TriggerDataDownload(games, SavedApiKey);
         }

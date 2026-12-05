@@ -23,3 +23,7 @@ Release/
 InstallerOutput/
 .vercel
 .env*
+
+# Build and release output (publish installers through GitHub Releases instead)
+Release/
+InstallerOutput/

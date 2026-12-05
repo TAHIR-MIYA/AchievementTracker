@@ -116,7 +116,7 @@ index b0b5e20..df41973 100644
  
                  if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&
 diff --git a/MainWindow.cs b/MainWindow.cs
-index 9f0f68b..167104e 100644
+index 9f0f68b..6a6fba2 100644
 --- a/MainWindow.cs
 +++ b/MainWindow.cs
 @@ -110,6 +110,7 @@ namespace AchievementTracker
@@ -170,7 +170,7 @@ index 9f0f68b..167104e 100644
              listCard.Controls.Add(gameSearchInput);
              listCard.Controls.Add(gameGrid);
              listCard.Controls.Add(gameList);
-@@ -487,10 +501,11 @@ namespace AchievementTracker
+@@ -487,17 +501,18 @@ namespace AchievementTracker
                  gameCountLabel.Location = new Point(listCard.Width - 120, 18);
                  gameCountLabel.Width = 100;
                  gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
@@ -185,7 +185,44 @@ index 9f0f68b..167104e 100644
                  ResizeGameTiles();
              };
  
-@@ -838,8 +853,8 @@ namespace AchievementTracker
+             // ---- Right column: add card + selected-game card
+             TableLayoutPanel right = NewTable(1, 3);
+             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 200));
++            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 252));
+             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+ 
+@@ -547,6 +562,12 @@ namespace AchievementTracker
+             FlatButton detectButton = new FlatButton { Text = "Detect from .exe", Kind = ButtonKind.Secondary };
+             detectButton.Click += (s, e) => AutoDetect(detectButton);
+ 
++            FlatButton smartFindButton = new FlatButton { Text = "Smart Find: look for games on this PC", Kind = ButtonKind.Secondary };
++            smartFindButton.Click += (s, e) =>
++            {
++                using (SmartFindWindow window = new SmartFindWindow(this)) window.ShowDialog(this);
++            };
++
+             card.Controls.Add(title);
+             card.Controls.Add(nameCaption);
+             card.Controls.Add(idCaption);
+@@ -555,6 +576,7 @@ namespace AchievementTracker
+             card.Controls.Add(lookupHint);
+             card.Controls.Add(addButton);
+             card.Controls.Add(detectButton);
++            card.Controls.Add(smartFindButton);
+ 
+             card.Resize += (s, e) =>
+             {
+@@ -568,6 +590,7 @@ namespace AchievementTracker
+                 lookupHint.SetBounds(20, 114, w, 18);
+                 addButton.SetBounds(20, 142, 112, 38);
+                 detectButton.SetBounds(140, 142, 152, 38);
++                smartFindButton.SetBounds(20, 190, w, 38);
+             };
+             return card;
+         }
+@@ -838,8 +861,8 @@ namespace AchievementTracker
              if (game != null)
              {
                  detailName.Text = game.Name;
@@ -196,7 +233,7 @@ index 9f0f68b..167104e 100644
                  detailAvatar.GameName = game.Name;
                  detailAvatar.Seed = game.AppId;
                  detailAvatar.Cover = game.Cover;
-@@ -933,7 +948,7 @@ namespace AchievementTracker
+@@ -933,7 +956,7 @@ namespace AchievementTracker
                  Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
                  using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
                  using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
@@ -205,7 +242,7 @@ index 9f0f68b..167104e 100644
                  {
                      g.FillPath(fill, path);
                      g.DrawPath(border, path);
-@@ -943,8 +958,30 @@ namespace AchievementTracker
+@@ -943,8 +966,30 @@ namespace AchievementTracker
                  Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
                  Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
  
@@ -236,7 +273,7 @@ index 9f0f68b..167104e 100644
                  if (hasProgress)
                  {
                      bool complete = unlocked >= total;
-@@ -953,7 +990,10 @@ namespace AchievementTracker
+@@ -953,7 +998,10 @@ namespace AchievementTracker
                      Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
                      Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
                          new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
@@ -248,7 +285,7 @@ index 9f0f68b..167104e 100644
                          new Rectangle(12, textY + 22, Width - 24, 16));
  
                      RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
-@@ -1076,6 +1116,28 @@ namespace AchievementTracker
+@@ -1076,6 +1124,28 @@ namespace AchievementTracker
  
              RefreshGameTiles(visibleGames);
              UpdateDetail();
@@ -277,7 +314,33 @@ index 9f0f68b..167104e 100644
          }
  
          private void OpenDetails()
-@@ -1594,7 +1656,7 @@ namespace AchievementTracker
+@@ -1133,6 +1203,25 @@ namespace AchievementTracker
+             Program.TriggerDataDownload(games, SavedApiKey);
+         }
+ 
++        // Used by Smart Find: adds several games at once.
++        public void AddFoundGames(IEnumerable<(string Name, string AppId)> found)
++        {
++            string? lastId = null;
++            foreach (var item in found)
++            {
++                if (item.AppId.Length == 0 || games.Any(g => g.AppId == item.AppId)) continue;
++                TrackedGame newGame = new TrackedGame { Name = item.Name, AppId = item.AppId };
++                games.Add(newGame);
++                LoadCoverInBackground(newGame);
++                lastId = item.AppId;
++            }
++            if (lastId == null) return;
++            SaveGames();
++            RefreshGameListUI(lastId);
++            Program.UpdateWatchers(games);
++            Program.TriggerDataDownload(games, SavedApiKey);
++        }
++
+         private void AutoDetect(FlatButton button)
+         {
+             using (OpenFileDialog ofd = new OpenFileDialog() { Filter = "Game Executable (*.exe)|*.exe", Title = "Select the game's .exe", RestoreDirectory = true })
+@@ -1594,7 +1683,7 @@ namespace AchievementTracker
  
              TableLayoutPanel layout = NewTable(3, 1);
              layout.Dock = DockStyle.Top;
@@ -286,7 +349,7 @@ index 9f0f68b..167104e 100644
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
-@@ -1604,7 +1666,7 @@ namespace AchievementTracker
+@@ -1604,7 +1693,7 @@ namespace AchievementTracker
              right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
@@ -295,7 +358,7 @@ index 9f0f68b..167104e 100644
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
              right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
              right.Controls.Add(BuildApiCard(), 0, 0);
-@@ -1803,9 +1865,9 @@ namespace AchievementTracker
+@@ -1803,9 +1892,9 @@ namespace AchievementTracker
              CardPanel card = NewCard();
  
              Label title = MakeLabel("Steam API key", Theme.Heading, Theme.Text, Theme.Surface);
@@ -307,7 +370,7 @@ index 9f0f68b..167104e 100644
              apiInput.Value = SavedApiKey;
              apiInput.Submitted += (s, e) => SaveApiKey(null);
  
-@@ -1868,6 +1930,24 @@ namespace AchievementTracker
+@@ -1868,6 +1957,24 @@ namespace AchievementTracker
                  AppSettings.Save();
              };
  
@@ -332,7 +395,7 @@ index 9f0f68b..167104e 100644
              FlatButton diagnosticsButton = new FlatButton
              {
                  Text = "Export diagnostics",
-@@ -1905,6 +1985,12 @@ namespace AchievementTracker
+@@ -1905,6 +2012,12 @@ namespace AchievementTracker
              card.Controls.Add(milestoneLabel);
              card.Controls.Add(milestoneHint);
              card.Controls.Add(milestoneToggle);
@@ -345,7 +408,7 @@ index 9f0f68b..167104e 100644
              card.Controls.Add(diagnosticsButton);
              card.Resize += (s, e) =>
              {
-@@ -1915,7 +2001,13 @@ namespace AchievementTracker
+@@ -1915,7 +2028,13 @@ namespace AchievementTracker
                  milestoneLabel.Location = new Point(20, 92);
                  milestoneHint.Location = new Point(20, 112);
                  milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
@@ -915,6 +978,243 @@ index 0000000..81044e3
 +                File.WriteAllText(FilePath, JsonSerializer.Serialize(sessions, new JsonSerializerOptions { WriteIndented = true }));
 +            }
 +            catch { }
++        }
++    }
++}
+diff --git a/SmartFind.cs b/SmartFind.cs
+new file mode 100644
+index 0000000..5307a79
+--- /dev/null
++++ b/SmartFind.cs
+@@ -0,0 +1,75 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++
++namespace AchievementTracker
++{
++    public class FoundGame
++    {
++        public string AppId { get; set; } = "";
++        public string Source { get; set; } = "";   // where it was found, e.g. "OnlineFix"
++    }
++
++    /// <summary>
++    /// Looks through the emulator folders for games that already have achievement files
++    /// but are not tracked yet. It only reads folder and file names; nothing is changed.
++    /// </summary>
++    public static class SmartFind
++    {
++        public static List<FoundGame> Scan(IEnumerable<string> trackedAppIds)
++        {
++            HashSet<string> tracked = new HashSet<string>(trackedAppIds);
++            Dictionary<string, FoundGame> found = new Dictionary<string, FoundGame>();
++
++            foreach (var source in EmulatorSources.PublicIniRoots)
++                ScanRoot(Path.Combine(EmulatorSources.PublicDir, "Documents", source.Sub), source.Label, tracked, found);
++
++            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
++            ScanRoot(Path.Combine(appData, "Goldberg SteamEmu Saves"), "Goldberg", tracked, found);
++            ScanRoot(Path.Combine(appData, "GSE Saves"), "GSE Saves", tracked, found);
++
++            return found.Values.OrderBy(f => long.TryParse(f.AppId, out long id) ? id : long.MaxValue).ToList();
++        }
++
++        private static void ScanRoot(string root, string label, HashSet<string> tracked, Dictionary<string, FoundGame> found)
++        {
++            try
++            {
++                if (!Directory.Exists(root)) return;
++                foreach (string dir in Directory.EnumerateDirectories(root))
++                {
++                    string id = Path.GetFileName(dir);
++                    if (id.Length == 0 || id.Length > 10 || !id.All(char.IsDigit)) continue;
++                    if (id == "480" || id == "0") continue;          // 480 is Valve's test app, 0 is not a game
++                    if (tracked.Contains(id)) continue;
++                    if (!HasAchievementFile(dir)) continue;
++
++                    if (found.TryGetValue(id, out FoundGame? existing))
++                    {
++                        if (!existing.Source.Contains(label)) existing.Source += ", " + label;
++                    }
++                    else
++                    {
++                        found[id] = new FoundGame { AppId = id, Source = label };
++                    }
++                }
++            }
++            catch { }   // a folder we may not read: skip it
++        }
++
++        private static bool HasAchievementFile(string directory)
++        {
++            try
++            {
++                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
++                {
++                    string name = Path.GetFileName(file).ToLowerInvariant();
++                    if (name.Contains("achievement")) return true;
++                }
++            }
++            catch { }
++            return false;
++        }
++    }
++}
+diff --git a/SmartFindWindow.cs b/SmartFindWindow.cs
+new file mode 100644
+index 0000000..003f96c
+--- /dev/null
++++ b/SmartFindWindow.cs
+@@ -0,0 +1,150 @@
++using System;
++using System.Collections.Generic;
++using System.Drawing;
++using System.Linq;
++using System.Threading.Tasks;
++using System.Windows.Forms;
++
++namespace AchievementTracker
++{
++    /// <summary>Lists games found by SmartFind, with their names from Steam, and adds the ticked ones.</summary>
++    public class SmartFindWindow : Form
++    {
++        private readonly MainWindow owner;
++        private readonly List<(FoundGame Game, CheckBox Box, string Name)> rows = new List<(FoundGame, CheckBox, string)>();
++        private readonly Label status;
++        private readonly FlowLayoutPanel list;
++        private readonly FlatButton addButton;
++        private readonly Dictionary<string, string> names = new Dictionary<string, string>();
++
++        public SmartFindWindow(MainWindow owner)
++        {
++            this.owner = owner;
++
++            Text = "Smart Find";
++            ClientSize = new Size(640, 560);
++            MinimumSize = new Size(520, 440);
++            BackColor = Theme.Base;
++            ForeColor = Theme.Text;
++            Font = Theme.Body;
++            StartPosition = FormStartPosition.CenterParent;
++            DoubleBuffered = true;
++            Icon? appIcon = AppPaths.LoadIcon();
++            if (appIcon != null) Icon = appIcon;
++            Theme.StyleWindow(this);
++
++            Panel bottom = new Panel { Dock = DockStyle.Bottom, Height = 70, BackColor = Theme.Base };
++            addButton = new FlatButton { Text = "Add selected", Kind = ButtonKind.Primary, Enabled = false };
++            FlatButton closeButton = new FlatButton { Text = "Close", Kind = ButtonKind.Secondary };
++            closeButton.Click += (s, e) => Close();
++            addButton.Click += (s, e) => AddSelected();
++            bottom.Controls.Add(addButton);
++            bottom.Controls.Add(closeButton);
++            bottom.Resize += (s, e) =>
++            {
++                closeButton.SetBounds(bottom.Width - 20 - 110, 16, 110, 38);
++                addButton.SetBounds(bottom.Width - 20 - 110 - 10 - 150, 16, 150, 38);
++            };
++
++            Panel top = new Panel { Dock = DockStyle.Top, Height = 104, BackColor = Theme.Base };
++            Label title = new Label { Text = "Smart Find", Font = Theme.HeadFont(18f), ForeColor = Theme.Text, BackColor = Theme.Base, AutoSize = true, Location = new Point(24, 18) };
++            Label hint = new Label
++            {
++                Text = "Games that already have achievement files on this PC (CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix, Goldberg, GSE) but are not tracked yet. Only folder and file names are read.",
++                Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Base, Location = new Point(24, 52), Size = new Size(580, 40)
++            };
++            top.Controls.Add(title);
++            top.Controls.Add(hint);
++            top.Resize += (s, e) => hint.Width = Math.Max(100, top.Width - 48);
++
++            status = new Label { Text = "Scanning...", Font = Theme.Body, ForeColor = Theme.Muted, BackColor = Theme.Base, Dock = DockStyle.Top, Height = 30, Padding = new Padding(24, 4, 0, 0) };
++
++            list = new FlowLayoutPanel
++            {
++                Dock = DockStyle.Fill,
++                FlowDirection = FlowDirection.TopDown,
++                WrapContents = false,
++                AutoScroll = true,
++                BackColor = Theme.Surface,
++                Padding = new Padding(16, 8, 8, 8)
++            };
++
++            Controls.Add(list);
++            Controls.Add(status);
++            Controls.Add(top);
++            Controls.Add(bottom);
++
++            Shown += async (s, e) => await ScanAsync();
++        }
++
++        private async Task ScanAsync()
++        {
++            List<string> trackedIds = owner.GetTrackedGames().Select(g => g.AppId).ToList();
++            List<FoundGame> found = await Task.Run(() => SmartFind.Scan(trackedIds));
++            if (IsDisposed) return;
++
++            if (found.Count == 0)
++            {
++                status.Text = "No new games found. Everything with achievement files here is already tracked.";
++                return;
++            }
++
++            status.Text = found.Count + (found.Count == 1 ? " game found. Tick the ones to add." : " games found. Tick the ones to add.");
++            foreach (FoundGame game in found)
++            {
++                CheckBox box = new CheckBox
++                {
++                    Text = "App " + game.AppId + "   ·   " + game.Source,
++                    Checked = true,
++                    AutoSize = true,
++                    Font = Theme.Body,
++                    ForeColor = Theme.Text,
++                    BackColor = Theme.Surface,
++                    FlatStyle = FlatStyle.Flat,
++                    Margin = new Padding(0, 4, 0, 4)
++                };
++                box.CheckedChanged += (s, e) => UpdateAddButton();
++                list.Controls.Add(box);
++                rows.Add((game, box, ""));
++            }
++            UpdateAddButton();
++
++            // Names come from Steam one at a time, so the list fills in while you read it.
++            for (int i = 0; i < rows.Count; i++)
++            {
++                FoundGame game = rows[i].Game;
++                CheckBox box = rows[i].Box;
++                LookupResult result = await SteamStore.LookupAsync(game.AppId);
++                if (IsDisposed) return;
++                if (result.Status == LookupStatus.Found)
++                {
++                    names[game.AppId] = result.Name;
++                    box.Text = result.Name + "   ·   App " + game.AppId + "   ·   " + game.Source;
++                }
++                else if (result.Status == LookupStatus.NotFound)
++                {
++                    box.Checked = false;   // Steam does not know it: leave it for the user to decide
++                    box.Text = "Unknown on Steam   ·   App " + game.AppId + "   ·   " + game.Source;
++                }
++            }
++        }
++
++        private void UpdateAddButton()
++        {
++            int count = rows.Count(r => r.Box.Checked);
++            addButton.Enabled = count > 0;
++            addButton.Text = count > 0 ? "Add " + count + (count == 1 ? " game" : " games") : "Add selected";
++        }
++
++        private void AddSelected()
++        {
++            List<(string Name, string AppId)> chosen = rows
++                .Where(r => r.Box.Checked)
++                .Select(r => (names.TryGetValue(r.Game.AppId, out string? n) ? n : "App " + r.Game.AppId, r.Game.AppId))
++                .ToList();
++            if (chosen.Count == 0) return;
++            owner.AddFoundGames(chosen);
++            Close();
 +        }
 +    }
 +}
