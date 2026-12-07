@@ -1,159 +1,288 @@
-diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
-index 1235019..0d5eed3 100644
---- a/GameDetailsWindow.cs
-+++ b/GameDetailsWindow.cs
-@@ -44,6 +44,7 @@ namespace AchievementTracker
-         private Label noResults = null!;
-         private Label subtitleLabel = null!;
-         private readonly bool isOverlay;
-+        private ContextMenuStrip guideMenu = null!;
+diff --git a/MainWindow.cs b/MainWindow.cs
+index a96f761..41ada61 100644
+--- a/MainWindow.cs
++++ b/MainWindow.cs
+@@ -1692,7 +1692,7 @@ namespace AchievementTracker
+             sections[1] = BuildSettingsSection(content, (BuildObsStepsCard(), 270));
+             sections[2] = BuildSettingsSection(content, (BuildGeneralCard(), 244));
+             sections[3] = BuildSettingsSection(content, (BuildApiCard(), 140));
+-            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 152));
++            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 216));
  
-         public GameDetailsWindow(TrackedGame game, string apiKey, bool isOverlay = false, Screen? targetScreen = null)
-         {
-@@ -85,6 +86,10 @@ namespace AchievementTracker
-             achievementList.DrawItem += AchievementList_DrawItem;
-             listArea.Controls.Add(achievementList);
+             SettingsNav nav = new SettingsNav { Dock = DockStyle.Left, Width = 236, Items = names };
+             Panel gap = new Panel { Dock = DockStyle.Left, Width = 16, BackColor = Theme.Base };
+@@ -2079,12 +2079,23 @@ namespace AchievementTracker
+                 }
+             };
  
-+            // Right-click an achievement for guide links (not in the small in-game overlay window)
-+            guideMenu = GuideLinks.CreateMenu();
-+            if (!isOverlay) achievementList.MouseUp += AchievementList_MouseUp;
-+
-             // Search box and All / Unlocked / Locked filter above the list
-             Panel filterBar = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = Theme.Base };
-             searchBox = new ModernTextBox { PlaceholderText = "Search achievements", Backdrop = Theme.Base };
-@@ -146,6 +151,16 @@ namespace AchievementTracker
-             headerPanel.Controls.Add(titleLabel);
-             headerPanel.Controls.Add(subtitleLabel);
-             headerPanel.Controls.Add(unlockChart);
-+
-+            // Guides button: Steam guides, achievements page and a web search for this game
-+            FlatButton guidesButton = new FlatButton { Text = "Guides", Kind = ButtonKind.Secondary, Visible = !isOverlay };
-+            guidesButton.SetBounds(138, 102, 110, 28);
-+            guidesButton.Click += (s, e) =>
++            Label repairLabel = MakeLabel("Repair center", Theme.Body, Theme.Text, Theme.Surface);
++            Label repairHint = MakeLabel("Checks the achievement files of every game at once", Theme.Small, Theme.Muted, Theme.Surface);
++            FlatButton repairButton = new FlatButton { Text = "Open", Kind = ButtonKind.Secondary };
++            repairButton.Click += (s, e) =>
 +            {
-+                GuideLinks.FillGameMenu(guideMenu, game);
-+                guideMenu.Show(guidesButton, new Point(0, guidesButton.Height));
++                using (RepairCenterWindow window = new RepairCenterWindow(this)) window.ShowDialog(this);
 +            };
-+            headerPanel.Controls.Add(guidesButton);
-             layoutHeader = () =>
++
+             card.Controls.Add(title);
+             card.Controls.Add(updateLabel);
+             card.Controls.Add(updateHint);
+             card.Controls.Add(updateToggle);
+             card.Controls.Add(diagnosticsButton);
+             card.Controls.Add(updateButton);
++            card.Controls.Add(repairLabel);
++            card.Controls.Add(repairHint);
++            card.Controls.Add(repairButton);
+             card.Resize += (s, e) =>
              {
-                 int reserved = unlockChart.Visible ? unlockChart.Width + 24 : 0;
-@@ -159,6 +174,17 @@ namespace AchievementTracker
-             Controls.Add(headerPanel);
+                 title.Location = new Point(20, 16);
+@@ -2093,6 +2104,9 @@ namespace AchievementTracker
+                 updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 46);
+                 diagnosticsButton.SetBounds(20, 100, Math.Min(190, card.Width - 40), 34);
+                 updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 100, 120, 34);
++                repairLabel.Location = new Point(20, 156);
++                repairHint.Location = new Point(20, 176);
++                repairButton.SetBounds(card.Width - 20 - 100, 160, 100, 34);
+             };
+             return card;
          }
- 
-+        private void AchievementList_MouseUp(object? sender, MouseEventArgs e)
-+        {
-+            if (e.Button != MouseButtons.Right) return;
-+            int index = achievementList.HoverIndex;
-+            if (index < 0 || index >= achievementList.Items.Count) return;
-+            if (achievementList.Items[index] is not AchievementRow row) return;
-+
-+            GuideLinks.FillAchievementMenu(guideMenu, game, row.Name);
-+            guideMenu.Show(achievementList, e.Location);
-+        }
-+
-         private void Overlay_ProgressChanged(object? sender, EventArgs e)
-         {
-             if (IsDisposed || !IsHandleCreated) return;
-diff --git a/GuideLinks.cs b/GuideLinks.cs
+diff --git a/RepairCenterWindow.cs b/RepairCenterWindow.cs
 new file mode 100644
-index 0000000..74f274d
+index 0000000..9de9910
 --- /dev/null
-+++ b/GuideLinks.cs
-@@ -0,0 +1,95 @@
++++ b/RepairCenterWindow.cs
+@@ -0,0 +1,235 @@
 +using System;
-+using System.Diagnostics;
++using System.Collections.Generic;
 +using System.Drawing;
++using System.Drawing.Drawing2D;
++using System.Linq;
++using System.Threading.Tasks;
 +using System.Windows.Forms;
 +
 +namespace AchievementTracker
 +{
 +    /// <summary>
-+    /// Links to places that help with a game's achievements: Steam's own pages, community guides and a web search.
-+    /// The app only opens these in your browser; nothing is downloaded.
++    /// One screen that runs the Game Health check for every tracked game and shows which ones need attention.
++    /// Scanning never changes files. "Review selected" opens that game's Game Health window, where a repair
++    /// from a backup (with a safety copy first) is offered.
 +    /// </summary>
-+    public static class GuideLinks
++    public sealed class RepairCenterWindow : Form
 +    {
-+        private static bool IsAppId(string appId) => uint.TryParse(appId, out _);
-+
-+        public static string SteamGuides(string appId) => "https://steamcommunity.com/app/" + appId + "/guides/";
-+
-+        public static string SteamGuideSearch(string appId, string text) =>
-+            SteamGuides(appId) + "?searchText=" + Uri.EscapeDataString(text);
-+
-+        public static string SteamAchievements(string appId) => "https://steamcommunity.com/stats/" + appId + "/achievements/";
-+
-+        public static string SteamHunters(string appId) => "https://steamhunters.com/apps/" + appId + "/achievements";
-+
-+        public static string WebSearch(string query) => "https://www.google.com/search?q=" + Uri.EscapeDataString(query);
-+
-+        /// <summary>Opens a link in the default browser. Only https links are allowed.</summary>
-+        public static void Open(string url)
++        private sealed class Entry
 +        {
++            public TrackedGame Game = null!;
++            public int Errors;
++            public int Warnings;
++            public int Healthy;
++            public string Detail = "";
++        }
++
++        private readonly MainWindow owner;
++        private readonly RowListBox list;
++        private readonly Label summary;
++        private readonly FlatButton reviewButton;
++        private readonly FlatButton rescanButton;
++        private List<Entry> entries = new List<Entry>();
++        private bool scanning;
++
++        public RepairCenterWindow(MainWindow owner)
++        {
++            this.owner = owner;
++
++            Text = "Repair center";
++            ClientSize = new Size(760, 560);
++            MinimumSize = new Size(640, 460);
++            StartPosition = FormStartPosition.CenterParent;
++            BackColor = Theme.Base;
++            ForeColor = Theme.Text;
++            Font = Theme.Body;
++            DoubleBuffered = true;
++            Icon? appIcon = AppPaths.LoadIcon();
++            if (appIcon != null) Icon = appIcon;
++            Theme.StyleWindow(this);
++
++            Label title = MakeLabel("Repair center", Theme.Title, Theme.Text, 24, 18);
++            Label intro = MakeLabel("Checks the achievement files of every tracked game. Scanning never changes anything.", Theme.Small, Theme.Muted, 24, 54);
++            summary = MakeLabel("Checking...", Theme.BodyStrong, Theme.Muted, 24, 84);
++
++            list = new RowListBox { ItemHeight = 64, BackColor = Theme.Base };
++            list.SetBounds(24, 116, 712, 340);
++            list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
++            list.DrawItem += List_DrawItem;
++            list.SelectedIndexChanged += (s, e) => UpdateReviewButton();
++            list.MouseDoubleClick += (s, e) => ReviewSelected();
++
++            Label hint = MakeLabel("Review opens the game's health check, where a damaged file can be restored from your newest valid backup.", Theme.Small, Theme.Muted, 24, 468);
++            hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
++
++            reviewButton = new FlatButton { Text = "Review selected", Kind = ButtonKind.Primary, Enabled = false };
++            reviewButton.SetBounds(340, 500, 170, 38);
++            reviewButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
++            reviewButton.Click += (s, e) => ReviewSelected();
++
++            rescanButton = new FlatButton { Text = "Rescan all", Kind = ButtonKind.Secondary };
++            rescanButton.SetBounds(520, 500, 106, 38);
++            rescanButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
++            rescanButton.Click += async (s, e) => await ScanAllAsync();
++
++            FlatButton closeButton = new FlatButton { Text = "Close", Kind = ButtonKind.Secondary };
++            closeButton.SetBounds(636, 500, 100, 38);
++            closeButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
++            closeButton.Click += (s, e) => Close();
++
++            Controls.Add(title);
++            Controls.Add(intro);
++            Controls.Add(summary);
++            Controls.Add(list);
++            Controls.Add(hint);
++            Controls.Add(reviewButton);
++            Controls.Add(rescanButton);
++            Controls.Add(closeButton);
++
++            Shown += async (s, e) => await ScanAllAsync();
++        }
++
++        private async Task ScanAllAsync()
++        {
++            if (scanning) return;
++            scanning = true;
++            rescanButton.Enabled = false;
++            reviewButton.Enabled = false;
++
++            List<TrackedGame> games = owner.GetTrackedGames().ToList();
++            List<Entry> result = new List<Entry>();
++            for (int i = 0; i < games.Count; i++)
++            {
++                summary.Text = "Checking " + (i + 1) + " of " + games.Count + "...";
++                summary.ForeColor = Theme.Muted;
++                TrackedGame game = games[i];
++                Entry entry = await Task.Run(() => ScanOne(game));
++                if (IsDisposed) return;
++                result.Add(entry);
++            }
++
++            entries = result
++                .OrderByDescending(x => x.Errors)
++                .ThenBy(x => x.Game.Name, StringComparer.OrdinalIgnoreCase)
++                .ToList();
++
++            list.BeginUpdate();
++            list.Items.Clear();
++            foreach (Entry entry in entries) list.Items.Add(entry);
++            list.EndUpdate();
++            list.Invalidate();
++
++            UpdateSummary();
++            scanning = false;
++            rescanButton.Enabled = true;
++            UpdateReviewButton();
++        }
++
++        private static Entry ScanOne(TrackedGame game)
++        {
++            Entry entry = new Entry { Game = game };
 +            try
 +            {
-+                if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
-+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
++                List<AchievementHealthItem> items = AchievementHealthService.Scan(game);
++                entry.Errors = items.Count(i => i.Severity == AchievementHealthSeverity.Error);
++                entry.Warnings = items.Count(i => i.Severity == AchievementHealthSeverity.Warning);
++                entry.Healthy = items.Count(i => i.Severity == AchievementHealthSeverity.Healthy);
++
++                if (entry.Errors > 0)
++                    entry.Detail = items.First(i => i.Severity == AchievementHealthSeverity.Error).Message;
++                else if (entry.Healthy > 0)
++                    entry.Detail = entry.Healthy + (entry.Healthy == 1 ? " achievement file is readable." : " achievement files are readable.");
++                else
++                    entry.Detail = "No local achievement files found. This is normal if the game has not written any yet.";
 +            }
-+            catch { }
++            catch (Exception ex)
++            {
++                entry.Errors = 1;
++                entry.Detail = "Could not check this game: " + ex.Message;
++            }
++            return entry;
 +        }
 +
-+        // ---------------------------------------------------------------- menus
-+
-+        public static ContextMenuStrip CreateMenu()
++        private void UpdateSummary()
 +        {
-+            return new ContextMenuStrip
++            int total = entries.Count;
++            int problems = entries.Count(x => x.Errors > 0);
++            int noData = entries.Count(x => x.Errors == 0 && x.Healthy == 0);
++
++            if (total == 0)
 +            {
-+                ShowImageMargin = false,
-+                Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()) { RoundedEdges = false },
-+                BackColor = Theme.Surface,
-+                ForeColor = Theme.Text,
-+                Font = Theme.Body
++                summary.Text = "No games are tracked yet.";
++                summary.ForeColor = Theme.Muted;
++            }
++            else if (problems > 0)
++            {
++                summary.Text = problems + (problems == 1 ? " of " : " of ") + total + (total == 1 ? " game needs attention." : " games need attention.");
++                summary.ForeColor = Theme.Danger;
++            }
++            else
++            {
++                summary.Text = "No problems found in " + total + (total == 1 ? " game" : " games") +
++                               (noData > 0 ? " (" + noData + " without local achievement files)." : ".");
++                summary.ForeColor = Theme.Good;
++            }
++        }
++
++        private void UpdateReviewButton()
++        {
++            reviewButton.Enabled = !scanning && list.SelectedItem is Entry;
++        }
++
++        private async void ReviewSelected()
++        {
++            if (scanning || list.SelectedItem is not Entry entry) return;
++            using (GameHealthWindow window = new GameHealthWindow(owner, entry.Game))
++                window.ShowDialog(this);
++            await ScanAllAsync();   // a repair may have changed things
++        }
++
++        private void List_DrawItem(object? sender, DrawItemEventArgs e)
++        {
++            if (e.Index < 0 || e.Index >= list.Items.Count) return;
++            if (list.Items[e.Index] is not Entry entry) return;
++
++            Graphics g = e.Graphics;
++            Theme.Smooth(g);
++            bool selected = list.SelectedIndex == e.Index;
++            bool hover = list.HoverIndex == e.Index;
++            Rectangle r = new Rectangle(e.Bounds.X, e.Bounds.Y + 3, e.Bounds.Width - 2, e.Bounds.Height - 6);
++
++            using (GraphicsPath path = Theme.RoundedRect(r, 12f))
++            using (SolidBrush fill = new SolidBrush(selected ? Theme.Hover : hover ? Theme.Raised : Theme.Surface))
++            using (Pen border = new Pen(selected ? Theme.Accent : Theme.Border))
++            {
++                g.FillPath(fill, path);
++                g.DrawPath(border, path);
++            }
++
++            Color color = entry.Errors > 0 ? Theme.Danger : entry.Healthy > 0 ? Theme.Good : Theme.Accent;
++            string status = entry.Errors > 0
++                ? (entry.Errors == 1 ? "1 issue" : entry.Errors + " issues")
++                : entry.Healthy > 0 ? "Healthy" : "No local data";
++
++            Theme.DrawText(g, entry.Game.Name, Theme.BodyStrong, Theme.Text,
++                new Rectangle(r.X + 16, r.Y + 8, Math.Max(10, r.Width - 190), 22));
++            Theme.DrawText(g, entry.Detail, Theme.Small, Theme.Muted,
++                new Rectangle(r.X + 16, r.Y + 32, Math.Max(10, r.Width - 190), 18));
++            Theme.DrawText(g, status, Theme.BodyStrong, color,
++                new Rectangle(r.Right - 160, r.Y, 144, r.Height), TextFormatFlags.Right);
++        }
++
++        private static Label MakeLabel(string text, Font font, Color color, int x, int y)
++        {
++            return new Label
++            {
++                Text = text,
++                Font = font,
++                ForeColor = color,
++                BackColor = Theme.Base,
++                AutoSize = true,
++                Location = new Point(x, y)
 +            };
-+        }
-+
-+        /// <summary>Game-wide links (the Guides button in the achievements window).</summary>
-+        public static void FillGameMenu(ContextMenuStrip menu, TrackedGame game)
-+        {
-+            menu.Items.Clear();
-+            if (IsAppId(game.AppId))
-+            {
-+                menu.Items.Add("Steam Community guides", null, (s, e) => Open(SteamGuides(game.AppId)));
-+                menu.Items.Add("Steam achievements page", null, (s, e) => Open(SteamAchievements(game.AppId)));
-+                menu.Items.Add("SteamHunters (difficulty and rarity)", null, (s, e) => Open(SteamHunters(game.AppId)));
-+            }
-+            menu.Items.Add("Search: 100% achievement guide", null,
-+                (s, e) => Open(WebSearch(game.Name + " 100% achievement guide")));
-+        }
-+
-+        /// <summary>Links for one achievement (right-click in the list).</summary>
-+        public static void FillAchievementMenu(ContextMenuStrip menu, TrackedGame game, string achievementName)
-+        {
-+            menu.Items.Clear();
-+            string query = game.Name + " " + achievementName + " achievement guide";
-+            menu.Items.Add("Find a guide for this achievement", null, (s, e) => Open(WebSearch(query)));
-+            if (IsAppId(game.AppId))
-+                menu.Items.Add("Search Steam Community guides", null, (s, e) => Open(SteamGuideSearch(game.AppId, achievementName)));
-+            menu.Items.Add("Copy achievement name", null, (s, e) =>
-+            {
-+                try { Clipboard.SetText(achievementName); } catch { }
-+            });
-+        }
-+
-+        private sealed class DarkMenuColors : ProfessionalColorTable
-+        {
-+            public override Color ToolStripDropDownBackground => Theme.Surface;
-+            public override Color ImageMarginGradientBegin => Theme.Surface;
-+            public override Color ImageMarginGradientMiddle => Theme.Surface;
-+            public override Color ImageMarginGradientEnd => Theme.Surface;
-+            public override Color MenuItemSelected => Theme.Hover;
-+            public override Color MenuItemSelectedGradientBegin => Theme.Hover;
-+            public override Color MenuItemSelectedGradientEnd => Theme.Hover;
-+            public override Color MenuItemBorder => Theme.Hover;
-+            public override Color MenuBorder => Theme.Border;
-+            public override Color SeparatorDark => Theme.Border;
-+            public override Color SeparatorLight => Theme.Border;
 +        }
 +    }
 +}

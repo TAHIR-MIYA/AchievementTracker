@@ -1692,7 +1692,7 @@ namespace AchievementTracker
             sections[1] = BuildSettingsSection(content, (BuildObsStepsCard(), 270));
             sections[2] = BuildSettingsSection(content, (BuildGeneralCard(), 244));
             sections[3] = BuildSettingsSection(content, (BuildApiCard(), 140));
-            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 152));
+            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 216));
 
             SettingsNav nav = new SettingsNav { Dock = DockStyle.Left, Width = 236, Items = names };
             Panel gap = new Panel { Dock = DockStyle.Left, Width = 16, BackColor = Theme.Base };
@@ -2079,12 +2079,23 @@ namespace AchievementTracker
                 }
             };
 
+            Label repairLabel = MakeLabel("Repair center", Theme.Body, Theme.Text, Theme.Surface);
+            Label repairHint = MakeLabel("Checks the achievement files of every game at once", Theme.Small, Theme.Muted, Theme.Surface);
+            FlatButton repairButton = new FlatButton { Text = "Open", Kind = ButtonKind.Secondary };
+            repairButton.Click += (s, e) =>
+            {
+                using (RepairCenterWindow window = new RepairCenterWindow(this)) window.ShowDialog(this);
+            };
+
             card.Controls.Add(title);
             card.Controls.Add(updateLabel);
             card.Controls.Add(updateHint);
             card.Controls.Add(updateToggle);
             card.Controls.Add(diagnosticsButton);
             card.Controls.Add(updateButton);
+            card.Controls.Add(repairLabel);
+            card.Controls.Add(repairHint);
+            card.Controls.Add(repairButton);
             card.Resize += (s, e) =>
             {
                 title.Location = new Point(20, 16);
@@ -2093,6 +2104,9 @@ namespace AchievementTracker
                 updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 46);
                 diagnosticsButton.SetBounds(20, 100, Math.Min(190, card.Width - 40), 34);
                 updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 100, 120, 34);
+                repairLabel.Location = new Point(20, 156);
+                repairHint.Location = new Point(20, 176);
+                repairButton.SetBounds(card.Width - 20 - 100, 160, 100, 34);
             };
             return card;
         }
