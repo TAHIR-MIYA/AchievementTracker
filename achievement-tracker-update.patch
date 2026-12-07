@@ -1,1828 +1,279 @@
-diff --git a/.gitignore b/.gitignore
-index 4c16a0c..8b6206c 100644
---- a/.gitignore
-+++ b/.gitignore
-@@ -19,3 +19,7 @@ installer/publish/
- installer/Output/
- .vercel
- .env*
-+
-+# Build and release output (publish installers through GitHub Releases instead)
-+Release/
-+InstallerOutput/
-diff --git a/AchievementIni.cs b/AchievementIni.cs
-index d2b6ef8..157c23e 100644
---- a/AchievementIni.cs
-+++ b/AchievementIni.cs
-@@ -56,6 +56,10 @@ namespace AchievementTracker
-             Dictionary<string, double> currentProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-             Dictionary<string, double> maximumProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
- 
-+            // RLD!: State and Time are written as 8 hex digits, a little-endian 32-bit number ("01000000" = 1).
-+            Dictionary<string, string> rldState = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-+            Dictionary<string, string> rldTime = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-+
-             string section = "";
-             string? line;
-             while ((line = sr.ReadLine()) != null)
-@@ -75,6 +79,12 @@ namespace AchievementTracker
-                 string key = line.Substring(0, eq).Trim();
-                 string rawValue = line.Substring(eq + 1).Trim();
- 
-+                if (IsHexBlob(rawValue))
-+                {
-+                    if (key.Equals("state", StringComparison.OrdinalIgnoreCase)) { rldState[section] = rawValue; continue; }
-+                    if (key.Equals("time", StringComparison.OrdinalIgnoreCase)) { rldTime[section] = rawValue; continue; }
-+                }
-+
-                 if (key.Equals("unlocktime", StringComparison.OrdinalIgnoreCase))
-                 {
-                     DateTime? time = ParseUnixTime(rawValue);
-@@ -112,6 +122,22 @@ namespace AchievementTracker
-                 }
-             }
- 
-+            // RLD! blocks: unlocked when State is not 0, or (older builds without State) when Time is not 0.
-+            foreach (string name in rldState.Keys.Union(rldTime.Keys, StringComparer.OrdinalIgnoreCase))
-+            {
-+                if (name.Equals("SteamAchievements", StringComparison.OrdinalIgnoreCase)) continue;
-+                bool hasState = rldState.TryGetValue(name, out string? stateHex);
-+                bool hasTime = rldTime.TryGetValue(name, out string? timeHex);
-+                if (!hasState && !(hasTime && timeHex!.Any(char.IsLetter))) continue;   // digits-only Time alone is ambiguous
-+
-+                uint timeValue = hasTime ? DecodeHexBlob(timeHex!) : 0;
-+                bool unlocked = hasState ? DecodeHexBlob(stateHex!) != 0 : timeValue != 0;
-+                if (!result.TryGetValue(name, out AchievementState? rldEntry))
-+                    result[name] = rldEntry = new AchievementState();
-+                rldEntry.Unlocked = unlocked;
-+                if (unlocked && timeValue != 0) times[name] = DateTimeOffset.FromUnixTimeSeconds(timeValue).LocalDateTime;
-+            }
-+
-             // UnlockTime can come after Achieved in the block, so attach the times at the end.
-             foreach (KeyValuePair<string, DateTime> entry in times)
-             {
-@@ -131,6 +157,24 @@ namespace AchievementTracker
-             return result;
-         }
- 
-+        private static bool IsHexBlob(string value)
-+        {
-+            if (value.Length != 8) return false;
-+            foreach (char c in value)
-+            {
-+                if (!Uri.IsHexDigit(c)) return false;
-+            }
-+            return true;
-+        }
-+
-+        private static uint DecodeHexBlob(string value)
-+        {
-+            uint result = 0;
-+            for (int i = 0; i < 4; i++)
-+                result |= (uint)Convert.ToByte(value.Substring(i * 2, 2), 16) << (8 * i);
-+            return result;
-+        }
-+
-         private static bool? ParseBool(string value)
-         {
-             if (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
-diff --git a/AchievementTracker.csproj b/AchievementTracker.csproj
-index 52e0b00..f5c3e85 100644
---- a/AchievementTracker.csproj
-+++ b/AchievementTracker.csproj
-@@ -8,6 +8,7 @@
-     <Nullable>enable</Nullable>
-     <ApplicationIcon>app_icon.ico</ApplicationIcon>
-     <ApplicationManifest>app.manifest</ApplicationManifest>
-+    <Version>1.7.0</Version>
-   </PropertyGroup>
- 
-   <!-- Files the app needs next to the .exe (also copied by "dotnet publish") -->
-diff --git a/AppSettings.cs b/AppSettings.cs
-index 3bdc814..ad60138 100644
---- a/AppSettings.cs
-+++ b/AppSettings.cs
-@@ -24,6 +24,10 @@ namespace AchievementTracker
-         public bool ScreenshotOnUnlock { get; set; } = false;   // save a screenshot of the game when something unlocks
-         public string BackupFolder { get; set; } = "";           // where backup zips go (can be inside Google Drive, OneDrive...)
-         public bool AutoBackup { get; set; } = false;
-+        public bool AutoUpdateCheck { get; set; } = true;        // look for a newer release at startup (at most once a day)
-+        public DateTime LastUpdateCheckUtc { get; set; } = DateTime.MinValue;
-+        public bool SessionRecap { get; set; } = true;           // recap popup (play time, unlocks) when a game closes
-+        public bool BackupWhenGameCloses { get; set; } = true;   // with automatic backup on: also back up when a game closes
-         public bool IncludeGameSaves { get; set; } = true;       // also back up the games' own save files
-         public DateTime LastBackupUtc { get; set; } = DateTime.MinValue;
- 
-diff --git a/EmulatorSources.cs b/EmulatorSources.cs
-new file mode 100644
-index 0000000..79e1432
---- /dev/null
-+++ b/EmulatorSources.cs
-@@ -0,0 +1,92 @@
-+using System;
-+using System.Collections.Generic;
-+using System.IO;
-+
-+namespace AchievementTracker
-+{
-+    /// <summary>
-+    /// One place that lists the emulator folders the tracker reads.
-+    /// To support another emulator, add one row here.
-+    /// CreateMissing: true  = the tracker creates the game's folder so it can watch it before the game first runs;
-+    ///                false = only watched when the emulator's own folder already exists (less clutter on PCs that never used it).
-+    /// </summary>
-+    public static class EmulatorSources
-+    {
-+        // Folders below %PUBLIC%\Documents with one sub-folder per App ID holding INI achievement files.
-+        public static readonly (string Label, string Sub, bool CreateMissing)[] PublicIniRoots =
-+        {
-+            ("CODEX", @"Steam\CODEX", true),
-+            ("RUNE", @"Steam\RUNE", true),
-+            ("CPY", @"Steam\CPY", true),       // CPY releases use the CODEX emulator and keep the same format
-+            ("FLT", @"Steam\FLT", true),
-+            ("TENOKE", @"Steam\TENOKE", true),
-+            ("OnlineFix", "OnlineFix", true),
-+            ("RLD!", @"Steam\RLD!", false)     // INI files whose values are hex-encoded (see AchievementIni)
-+        };
-+
-+        // Same idea below %APPDATA%.
-+        public static readonly (string Label, string Sub, bool CreateMissing)[] AppDataIniRoots =
-+        {
-+            ("RLD!", @"Steam\RLD!", false)
-+        };
-+
-+        // Goldberg-style achievements.json folders for EMPRESS releases: <root>\<appid>[\remote\<appid>] (any depth).
-+        // Public Documents, AppData and the flat AppData\EMPRESS\remote\<appid> shape.
-+        public static string PublicDir =>
-+            Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
-+
-+        public static string AppDataDir =>
-+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-+
-+        /// <summary>Every INI emulator root on this PC (not tied to a game).</summary>
-+        public static List<(string Label, string Root, bool CreateMissing)> IniRoots()
-+        {
-+            List<(string, string, bool)> roots = new List<(string, string, bool)>();
-+            foreach (var s in PublicIniRoots) roots.Add((s.Label, Path.Combine(PublicDir, "Documents", s.Sub), s.CreateMissing));
-+            foreach (var s in AppDataIniRoots) roots.Add((s.Label, Path.Combine(AppDataDir, s.Sub), s.CreateMissing));
-+            return roots;
-+        }
-+
-+        /// <summary>The INI emulator folders for one game.</summary>
-+        public static List<(string Label, string Dir, bool CreateMissing)> IniDirs(string appId)
-+        {
-+            List<(string, string, bool)> dirs = new List<(string, string, bool)>();
-+            foreach (var root in IniRoots()) dirs.Add((root.Label, Path.Combine(root.Root, appId), root.CreateMissing));
-+            return dirs;
-+        }
-+
-+        /// <summary>Every EMPRESS root on this PC (not tied to a game).</summary>
-+        public static List<(string Label, string Root)> EmpressRoots()
-+        {
-+            return new List<(string, string)>
-+            {
-+                ("EMPRESS", Path.Combine(PublicDir, "Documents", "EMPRESS")),
-+                ("EMPRESS", Path.Combine(AppDataDir, "EMPRESS")),
-+                ("EMPRESS", Path.Combine(AppDataDir, "EMPRESS", "remote"))
-+            };
-+        }
-+
-+        /// <summary>The EMPRESS folders for one game.</summary>
-+        public static List<(string Label, string Dir)> EmpressDirs(string appId)
-+        {
-+            List<(string, string)> dirs = new List<(string, string)>();
-+            foreach (var root in EmpressRoots()) dirs.Add((root.Label, Path.Combine(root.Root, appId)));
-+            return dirs;
-+        }
-+
-+        /// <summary>Files with this exact name (case-insensitive) at any depth below a folder.</summary>
-+        public static List<string> FindFilesNamed(string directory, string fileName)
-+        {
-+            List<string> found = new List<string>();
-+            try
-+            {
-+                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-+                {
-+                    if (string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase)) found.Add(file);
-+                }
-+            }
-+            catch { }
-+            return found;
-+        }
-+    }
-+}
-diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
-index b0b5e20..1235019 100644
---- a/GameDetailsWindow.cs
-+++ b/GameDetailsWindow.cs
-@@ -296,13 +296,7 @@ namespace AchievementTracker
-         private async void LoadAchievementsAsync()
-         {
-             ScanLocalEmulatorSaves();
--            if (string.IsNullOrWhiteSpace(apiKey))
--            {
--                if (!await FetchFromLocalData())
--                    subtitleLabel.Text = "Add your Steam API key in Settings to see achievements.";
--                return;
--            }
--            await FetchAndPopulateSteamData();
-+            await FetchAndPopulateSteamData();   // works without an API key
-         }
- 
-         private void ScanLocalEmulatorSaves()
-@@ -318,11 +312,18 @@ namespace AchievementTracker
-             foreach (var folder in Program.GetGseAchievementFolders())
-                 ScanGoldbergFile(Path.Combine(folder.Dir, "achievements.json"), onlyKnownAchievements: true);
- 
--            // 2. CODEX, RUNE, FLT, TENOKE, OnlineFix
--            string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
--            foreach (string emu in emuFolders)
-+            // 2. EMPRESS (Goldberg-style achievements.json, any depth)
-+            foreach (var empress in EmulatorSources.EmpressDirs(appId))
-             {
--                string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
-+                if (!Directory.Exists(empress.Dir)) continue;
-+                foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
-+                    ScanGoldbergFile(file);
-+            }
-+
-+            // 3. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix, RLD! (one shared list)
-+            foreach (var source in EmulatorSources.IniDirs(appId))
-+            {
-+                string emuDir = source.Dir;
-                 if (Directory.Exists(emuDir))
-                 {
-                     foreach (string file in Directory.GetFiles(emuDir, "*", SearchOption.AllDirectories))
-@@ -380,17 +381,21 @@ namespace AchievementTracker
-         {
-             try
-             {
--                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
--                HttpResponseMessage response = await httpClient.GetAsync(url);
-+                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, game.AppId);
-+                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
-+                {
-+                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={game.AppId}";
-+                    using HttpResponseMessage response = await httpClient.GetAsync(url);
-+                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
-+                }
- 
--                if (!response.IsSuccessStatusCode)
-+                if (json == null)
-                 {
-                     if (await FetchFromLocalData()) return;
--                    subtitleLabel.Text = "Steam rejected the request. Check your API key and the App ID.";
-+                    subtitleLabel.Text = "Could not load achievements. Check your internet connection and the App ID.";
-                     return;
-                 }
- 
--                string json = await response.Content.ReadAsStringAsync();
-                 using JsonDocument doc = JsonDocument.Parse(json);
- 
-                 if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&
 diff --git a/MainWindow.cs b/MainWindow.cs
-index 9f0f68b..9f4102c 100644
+index 9f4102c..a96f761 100644
 --- a/MainWindow.cs
 +++ b/MainWindow.cs
-@@ -110,6 +110,7 @@ namespace AchievementTracker
-         private readonly List<LibraryGameTile> gameTiles = new List<LibraryGameTile>();
-         private Label emptyLabel = null!;
-         private Label gameCountLabel = null!;
-+        private LibraryHero libraryHero = null!;
-         private ModernTextBox gameSearchInput = null!;
-         private ModernTextBox nameInput = null!;
-         private ModernTextBox appIdInput = null!;
-@@ -185,7 +186,7 @@ namespace AchievementTracker
-                 // after an unlock, or when the achievement names finish downloading
-                 try
-                 {
--                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
-+                    if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); UpdateLibraryHero(); }));
-                 }
-                 catch { }
-             };
-@@ -201,6 +202,17 @@ namespace AchievementTracker
-                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
-             };
+@@ -1676,37 +1676,63 @@ namespace AchievementTracker
  
-+            SessionTracker.Changed += (s, e) =>
-+            {
-+                // a game just closed: redraw the Library cards so the new play time shows
-+                try
-+                {
-+                    if (IsHandleCreated && !IsDisposed)
-+                        BeginInvoke(new Action(() => { foreach (LibraryGameTile tile in gameTiles) tile.Invalidate(); UpdateLibraryHero(); }));
-+                }
-+                catch { }
-+            };
+         // ------------------------------------------------------------------ settings page
+ 
++        // Settings are split into sections (like the category list in Achievement Watcher Next):
++        // a list on the left and only the chosen section on the right.
++        private int settingsSection;
 +
-             _ = Handle;
-         }
- 
-@@ -445,6 +457,7 @@ namespace AchievementTracker
-             CardPanel listCard = NewCard();
-             Label listTitle = MakeLabel("Your library", Theme.Heading, Theme.Text, Theme.Surface);
-             gameCountLabel = MakeLabel("", Theme.Small, Theme.Muted, Theme.Surface);
-+            libraryHero = new LibraryHero();
-             gameSearchInput = new ModernTextBox { PlaceholderText = "Search games by name or App ID" };
-             gameSearchInput.Inner.TextChanged += (s, e) => RefreshGameListUI();
- 
-@@ -476,6 +489,7 @@ namespace AchievementTracker
- 
-             listCard.Controls.Add(listTitle);
-             listCard.Controls.Add(gameCountLabel);
-+            listCard.Controls.Add(libraryHero);
-             listCard.Controls.Add(gameSearchInput);
-             listCard.Controls.Add(gameGrid);
-             listCard.Controls.Add(gameList);
-@@ -487,17 +501,18 @@ namespace AchievementTracker
-                 gameCountLabel.Location = new Point(listCard.Width - 120, 18);
-                 gameCountLabel.Width = 100;
-                 gameCountLabel.TextAlign = ContentAlignment.MiddleRight;
--                gameSearchInput.SetBounds(14, 48, listCard.Width - 28, 38);
--                gameGrid.SetBounds(10, 96, listCard.Width - 20, Math.Max(10, listCard.Height - 106));
-+                libraryHero.SetBounds(14, 46, listCard.Width - 28, 92);
-+                gameSearchInput.SetBounds(14, 148, listCard.Width - 28, 38);
-+                gameGrid.SetBounds(10, 196, listCard.Width - 20, Math.Max(10, listCard.Height - 206));
-                 gameList.SetBounds(0, 0, 1, 1);
--                emptyLabel.SetBounds(30, 96, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 106));
-+                emptyLabel.SetBounds(30, 196, Math.Max(10, listCard.Width - 60), Math.Max(10, listCard.Height - 206));
-                 ResizeGameTiles();
-             };
- 
-             // ---- Right column: add card + selected-game card
-             TableLayoutPanel right = NewTable(1, 3);
-             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 200));
-+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 252));
-             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
- 
-@@ -547,6 +562,12 @@ namespace AchievementTracker
-             FlatButton detectButton = new FlatButton { Text = "Detect from .exe", Kind = ButtonKind.Secondary };
-             detectButton.Click += (s, e) => AutoDetect(detectButton);
- 
-+            FlatButton smartFindButton = new FlatButton { Text = "Smart Find: look for games on this PC", Kind = ButtonKind.Secondary };
-+            smartFindButton.Click += (s, e) =>
-+            {
-+                using (SmartFindWindow window = new SmartFindWindow(this)) window.ShowDialog(this);
-+            };
-+
-             card.Controls.Add(title);
-             card.Controls.Add(nameCaption);
-             card.Controls.Add(idCaption);
-@@ -555,6 +576,7 @@ namespace AchievementTracker
-             card.Controls.Add(lookupHint);
-             card.Controls.Add(addButton);
-             card.Controls.Add(detectButton);
-+            card.Controls.Add(smartFindButton);
- 
-             card.Resize += (s, e) =>
-             {
-@@ -568,6 +590,7 @@ namespace AchievementTracker
-                 lookupHint.SetBounds(20, 114, w, 18);
-                 addButton.SetBounds(20, 142, 112, 38);
-                 detectButton.SetBounds(140, 142, 152, 38);
-+                smartFindButton.SetBounds(20, 190, w, 38);
-             };
-             return card;
-         }
-@@ -838,8 +861,8 @@ namespace AchievementTracker
-             if (game != null)
-             {
-                 detailName.Text = game.Name;
--                detailId.Text = "App ID " + game.AppId +
--                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "   " + detailUnlocked + " of " + detailTotal + " unlocked" : "");
-+                detailId.Text = "ID " + game.AppId +
-+                    (Program.GetProgress(game.AppId, out int detailUnlocked, out int detailTotal) ? "  ·  " + detailUnlocked + " of " + detailTotal : "");
-                 detailAvatar.GameName = game.Name;
-                 detailAvatar.Seed = game.AppId;
-                 detailAvatar.Cover = game.Cover;
-@@ -933,7 +956,7 @@ namespace AchievementTracker
-                 Rectangle card = new Rectangle(1, 1, Width - 3, Height - 3);
-                 using (System.Drawing.Drawing2D.GraphicsPath path = Theme.RoundedRect(card, 12f))
-                 using (SolidBrush fill = new SolidBrush(hovered || selected ? Theme.Hover : Theme.Raised))
--                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : Theme.Border, selected ? 2f : 1f))
-+                using (Pen border = new Pen(selected ? Theme.Accent : Focused ? Theme.AccentHover : hovered ? Theme.Blend(Theme.Border, Theme.Accent, 0.55f) : Theme.Border, selected ? 2f : 1f))
-                 {
-                     g.FillPath(fill, path);
-                     g.DrawPath(border, path);
-@@ -943,8 +966,30 @@ namespace AchievementTracker
-                 Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
-                 Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
- 
-+                // soft shade at the bottom of the cover so it blends into the card
-+                Rectangle shade = new Rectangle(cover.X, cover.Bottom - cover.Height / 2, cover.Width, cover.Height / 2);
-+                using (System.Drawing.Drawing2D.GraphicsPath coverPath = Theme.RoundedRect(cover, 8f))
-+                using (System.Drawing.Drawing2D.LinearGradientBrush shadeBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
-+                    new Rectangle(shade.X, shade.Y - 1, shade.Width, shade.Height + 2),
-+                    Color.FromArgb(0, 12, 18, 30), Color.FromArgb(150, 12, 18, 30), 90f))
-+                {
-+                    g.SetClip(coverPath);
-+                    g.FillRectangle(shadeBrush, shade);
-+                    g.ResetClip();
-+                }
-+
-                 int textY = cover.Bottom + 8;
-                 bool hasProgress = Program.GetProgress(Game.AppId, out int unlocked, out int total) && total > 0;
-+                if (hasProgress && unlocked >= total)
-+                {
-+                    // "Complete" badge on the cover of a 100% game
-+                    Rectangle badge = new Rectangle(cover.Right - 80, cover.Y + 8, 72, 22);
-+                    using (System.Drawing.Drawing2D.GraphicsPath badgePath = Theme.RoundedRect(badge, 11f))
-+                    using (SolidBrush badgeFill = new SolidBrush(Theme.Good))
-+                        g.FillPath(badgeFill, badgePath);
-+                    Theme.DrawText(g, "Complete", Theme.Small, Theme.OnAccent, badge,
-+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-+                }
-                 if (hasProgress)
-                 {
-                     bool complete = unlocked >= total;
-@@ -953,7 +998,10 @@ namespace AchievementTracker
-                     Theme.DrawText(g, Game.Name, Theme.BodyStrong, Theme.Text, new Rectangle(12, textY, Math.Max(20, Width - 76), 20));
-                     Theme.DrawText(g, percent + "%", Theme.Small, complete ? Theme.Good : Theme.TextDim,
-                         new Rectangle(Width - 60, textY, 44, 20), TextFormatFlags.Right);
--                    Theme.DrawText(g, unlocked + " of " + total + " achievements", Theme.Small, Theme.Muted,
-+                    int playSeconds = SessionTracker.TotalSeconds(Game.AppId);
-+                    string progressText = unlocked + " of " + total + " achievements" +
-+                        (playSeconds >= 60 ? "  ·  " + SessionTracker.FormatPlayTime(playSeconds) : "");
-+                    Theme.DrawText(g, progressText, Theme.Small, Theme.Muted,
-                         new Rectangle(12, textY + 22, Width - 24, 16));
- 
-                     RectangleF track = new RectangleF(12, Height - 13, Math.Max(10, Width - 24), 4);
-@@ -1076,6 +1124,28 @@ namespace AchievementTracker
- 
-             RefreshGameTiles(visibleGames);
-             UpdateDetail();
-+            UpdateLibraryHero();
-+        }
-+
-+        // Totals for the banner on top of the Library.
-+        private void UpdateLibraryHero()
-+        {
-+            if (libraryHero == null) return;
-+            int unlocked = 0, total = 0, perfect = 0, withData = 0, playSeconds = 0;
-+            double percentSum = 0;
-+            foreach (TrackedGame game in games.ToList())
-+            {
-+                playSeconds += SessionTracker.TotalSeconds(game.AppId);
-+                if (!Program.GetProgress(game.AppId, out int u, out int t) || t <= 0) continue;
-+                unlocked += u;
-+                total += t;
-+                withData++;
-+                percentSum += 100.0 * u / t;
-+                if (u >= t) perfect++;
-+            }
-+            libraryHero.SetStats(unlocked, total, games.Count, perfect,
-+                withData > 0 ? (int)Math.Round(percentSum / withData) : 0, playSeconds);
-+            libraryHero.Visible = games.Count > 0;
-         }
- 
-         private void OpenDetails()
-@@ -1133,6 +1203,25 @@ namespace AchievementTracker
-             Program.TriggerDataDownload(games, SavedApiKey);
-         }
- 
-+        // Used by Smart Find: adds several games at once.
-+        public void AddFoundGames(IEnumerable<(string Name, string AppId)> found)
-+        {
-+            string? lastId = null;
-+            foreach (var item in found)
-+            {
-+                if (item.AppId.Length == 0 || games.Any(g => g.AppId == item.AppId)) continue;
-+                TrackedGame newGame = new TrackedGame { Name = item.Name, AppId = item.AppId };
-+                games.Add(newGame);
-+                LoadCoverInBackground(newGame);
-+                lastId = item.AppId;
-+            }
-+            if (lastId == null) return;
-+            SaveGames();
-+            RefreshGameListUI(lastId);
-+            Program.UpdateWatchers(games);
-+            Program.TriggerDataDownload(games, SavedApiKey);
-+        }
-+
-         private void AutoDetect(FlatButton button)
+         private Panel BuildSettingsPage()
          {
-             using (OpenFileDialog ofd = new OpenFileDialog() { Filter = "Game Executable (*.exe)|*.exe", Title = "Select the game's .exe", RestoreDirectory = true })
-@@ -1594,7 +1683,7 @@ namespace AchievementTracker
+             Panel page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
+-            Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
  
-             TableLayoutPanel layout = NewTable(3, 1);
-             layout.Dock = DockStyle.Top;
--            layout.Height = 610;
-+            layout.Height = 772;
-             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
-             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
-@@ -1604,7 +1693,7 @@ namespace AchievementTracker
-             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
-             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
-+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
-             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-             right.Controls.Add(BuildApiCard(), 0, 0);
-@@ -1803,9 +1892,9 @@ namespace AchievementTracker
+-            TableLayoutPanel layout = NewTable(3, 1);
+-            layout.Dock = DockStyle.Top;
+-            layout.Height = 772;
+-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
+-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
++            string[] names = { "Popups", "OBS recording", "General", "Steam", "Updates and support" };
++            Panel[] sections = new Panel[names.Length];
+ 
+-            TableLayoutPanel right = NewTable(1, 5);
+-            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
+-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+-            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+-            right.Controls.Add(BuildApiCard(), 0, 0);
+-            right.Controls.Add(BuildGeneralCard(), 0, 2);
+-            right.Controls.Add(BuildObsStepsCard(), 0, 4);
++            Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
++            sections[0] = BuildSettingsSection(content, (BuildPopupsCard(), 760));
++            sections[1] = BuildSettingsSection(content, (BuildObsStepsCard(), 270));
++            sections[2] = BuildSettingsSection(content, (BuildGeneralCard(), 244));
++            sections[3] = BuildSettingsSection(content, (BuildApiCard(), 140));
++            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 152));
+ 
+-            layout.Controls.Add(BuildPopupsCard(), 0, 0);
+-            layout.Controls.Add(right, 2, 0);
+-            scroll.Controls.Add(layout);
+-            page.Controls.Add(scroll);
++            SettingsNav nav = new SettingsNav { Dock = DockStyle.Left, Width = 236, Items = names };
++            Panel gap = new Panel { Dock = DockStyle.Left, Width = 16, BackColor = Theme.Base };
++
++            if (settingsSection < 0 || settingsSection >= names.Length) settingsSection = 0;
++            for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
++            nav.SelectedChanged += (s, e) =>
++            {
++                settingsSection = nav.SelectedIndex;
++                for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
++            };
++            nav.SelectedIndex = settingsSection;
++
++            // Dock order: the control added first is docked last
++            page.Controls.Add(content);
++            page.Controls.Add(gap);
++            page.Controls.Add(nav);
+             return page;
+         }
+ 
++        // One section: its cards stacked from the top, no wider than 860 pixels so rows stay readable on big windows.
++        private Panel BuildSettingsSection(Panel host, params (CardPanel Card, int Height)[] cards)
++        {
++            Panel section = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
++            for (int i = cards.Length - 1; i >= 0; i--)
++            {
++                cards[i].Card.Dock = DockStyle.Top;
++                cards[i].Card.Height = cards[i].Height;
++                section.Controls.Add(cards[i].Card);
++                if (i > 0) section.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 16, BackColor = Theme.Base });
++            }
++            section.Resize += (s, e) =>
++            {
++                int extra = Math.Max(0, section.ClientSize.Width - 860);
++                section.Padding = new Padding(0, 0, extra, 0);
++            };
++            host.Controls.Add(section);
++            return section;
++        }
++
+         private CardPanel BuildPopupsCard()
+         {
              CardPanel card = NewCard();
- 
-             Label title = MakeLabel("Steam API key", Theme.Heading, Theme.Text, Theme.Surface);
--            Label caption = MakeLabel("Used to fetch achievement names, icons and progress.", Theme.Small, Theme.Muted, Theme.Surface);
-+            Label caption = MakeLabel("Optional: a fallback if Steam's keyless list fails.", Theme.Small, Theme.Muted, Theme.Surface);
- 
--            apiInput = new ModernTextBox { PlaceholderText = "Paste your Steam Web API key", UseSystemPasswordChar = true };
-+            apiInput = new ModernTextBox { PlaceholderText = "Optional API key", UseSystemPasswordChar = true };
-             apiInput.Value = SavedApiKey;
-             apiInput.Submitted += (s, e) => SaveApiKey(null);
- 
-@@ -1868,6 +1957,35 @@ namespace AchievementTracker
+@@ -1975,6 +2001,43 @@ namespace AchievementTracker
                  AppSettings.Save();
              };
  
-+            Label recapLabel = MakeLabel("Session recap", Theme.Body, Theme.Text, Theme.Surface);
-+            Label recapHint = MakeLabel("A popup with play time and unlocks when a game closes", Theme.Small, Theme.Muted, Theme.Surface);
-+            ToggleSwitch recapToggle = new ToggleSwitch { Checked = AppSettings.Current.SessionRecap };
-+            recapToggle.CheckedChanged += (s, e) =>
-+            {
-+                AppSettings.Current.SessionRecap = recapToggle.Checked;
-+                AppSettings.Save();
-+            };
-+
-+            Label closeBackupLabel = MakeLabel("Back up when a game closes", Theme.Body, Theme.Text, Theme.Surface);
-+            Label closeBackupHint = MakeLabel("Needs automatic backup (Backup tab)", Theme.Small, Theme.Muted, Theme.Surface);
-+            ToggleSwitch closeBackupToggle = new ToggleSwitch { Checked = AppSettings.Current.BackupWhenGameCloses };
-+            closeBackupToggle.CheckedChanged += (s, e) =>
-+            {
-+                AppSettings.Current.BackupWhenGameCloses = closeBackupToggle.Checked;
-+                AppSettings.Save();
-+            };
-+
-+            Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
-+            Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
-+            ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
-+            updateToggle.CheckedChanged += (s, e) =>
-+            {
-+                AppSettings.Current.AutoUpdateCheck = updateToggle.Checked;
-+                AppSettings.Save();
-+            };
-+            FlatButton updateButton = new FlatButton { Text = "Check now", Kind = ButtonKind.Secondary };
-+            updateButton.Click += (s, e) => Program.CheckForUpdatesNow();
-+
-             FlatButton diagnosticsButton = new FlatButton
-             {
-                 Text = "Export diagnostics",
-@@ -1905,7 +2023,17 @@ namespace AchievementTracker
-             card.Controls.Add(milestoneLabel);
-             card.Controls.Add(milestoneHint);
-             card.Controls.Add(milestoneToggle);
++            card.Controls.Add(title);
++            card.Controls.Add(startLabel);
++            card.Controls.Add(startHint);
++            card.Controls.Add(startupToggle);
++            card.Controls.Add(milestoneLabel);
++            card.Controls.Add(milestoneHint);
++            card.Controls.Add(milestoneToggle);
 +            card.Controls.Add(recapLabel);
 +            card.Controls.Add(recapHint);
 +            card.Controls.Add(recapToggle);
 +            card.Controls.Add(closeBackupLabel);
 +            card.Controls.Add(closeBackupHint);
 +            card.Controls.Add(closeBackupToggle);
-+            card.Controls.Add(updateLabel);
-+            card.Controls.Add(updateHint);
-+            card.Controls.Add(updateToggle);
-             card.Controls.Add(diagnosticsButton);
-+            card.Controls.Add(updateButton);
-             card.Resize += (s, e) =>
-             {
-                 title.Location = new Point(20, 16);
-@@ -1915,7 +2043,17 @@ namespace AchievementTracker
-                 milestoneLabel.Location = new Point(20, 92);
-                 milestoneHint.Location = new Point(20, 112);
-                 milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
--                diagnosticsButton.SetBounds(20, 144, Math.Min(190, card.Width - 40), 34);
++            card.Resize += (s, e) =>
++            {
++                title.Location = new Point(20, 16);
++                startLabel.Location = new Point(20, 44);
++                startHint.Location = new Point(20, 64);
++                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
++                milestoneLabel.Location = new Point(20, 92);
++                milestoneHint.Location = new Point(20, 112);
++                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
 +                recapLabel.Location = new Point(20, 140);
 +                recapHint.Location = new Point(20, 160);
 +                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
 +                closeBackupLabel.Location = new Point(20, 188);
 +                closeBackupHint.Location = new Point(20, 208);
 +                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
-+                updateLabel.Location = new Point(20, 236);
-+                updateHint.Location = new Point(20, 256);
-+                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
-+                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
-+                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
++            };
++            return card;
++        }
++
++        private CardPanel BuildUpdatesCard()
++        {
++            CardPanel card = NewCard();
++            Label title = MakeLabel("Updates and support", Theme.Heading, Theme.Text, Theme.Surface);
++
+             Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
+             Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
+             ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
+@@ -2017,18 +2080,6 @@ namespace AchievementTracker
+             };
+ 
+             card.Controls.Add(title);
+-            card.Controls.Add(startLabel);
+-            card.Controls.Add(startHint);
+-            card.Controls.Add(startupToggle);
+-            card.Controls.Add(milestoneLabel);
+-            card.Controls.Add(milestoneHint);
+-            card.Controls.Add(milestoneToggle);
+-            card.Controls.Add(recapLabel);
+-            card.Controls.Add(recapHint);
+-            card.Controls.Add(recapToggle);
+-            card.Controls.Add(closeBackupLabel);
+-            card.Controls.Add(closeBackupHint);
+-            card.Controls.Add(closeBackupToggle);
+             card.Controls.Add(updateLabel);
+             card.Controls.Add(updateHint);
+             card.Controls.Add(updateToggle);
+@@ -2037,23 +2088,11 @@ namespace AchievementTracker
+             card.Resize += (s, e) =>
+             {
+                 title.Location = new Point(20, 16);
+-                startLabel.Location = new Point(20, 44);
+-                startHint.Location = new Point(20, 64);
+-                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
+-                milestoneLabel.Location = new Point(20, 92);
+-                milestoneHint.Location = new Point(20, 112);
+-                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
+-                recapLabel.Location = new Point(20, 140);
+-                recapHint.Location = new Point(20, 160);
+-                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
+-                closeBackupLabel.Location = new Point(20, 188);
+-                closeBackupHint.Location = new Point(20, 208);
+-                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
+-                updateLabel.Location = new Point(20, 236);
+-                updateHint.Location = new Point(20, 256);
+-                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
+-                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
+-                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
++                updateLabel.Location = new Point(20, 44);
++                updateHint.Location = new Point(20, 64);
++                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 46);
++                diagnosticsButton.SetBounds(20, 100, Math.Min(190, card.Width - 40), 34);
++                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 100, 120, 34);
              };
              return card;
          }
-diff --git a/Program.cs b/Program.cs
-index 6c465be..d35d216 100644
---- a/Program.cs
-+++ b/Program.cs
-@@ -55,7 +55,7 @@ namespace AchievementTracker
-             ProgressChanged?.Invoke(null, EventArgs.Empty);
-         }
- 
--        /// <summary>False if the game's total isn't known yet (the names come from Steam and need your API key).</summary>
-+        /// <summary>False if the game's total isn't known yet (the names load from Steam).</summary>
-         public static bool GetProgress(string appId, out int unlocked, out int total)
-         {
-             long now = Environment.TickCount64;
-@@ -146,6 +146,8 @@ namespace AchievementTracker
- 
-                 dashboard = new MainWindow();
-                 UpdateWatchers(dashboard.GetTrackedGames());
-+                SessionTracker.Start();
-+                StartAutoUpdateCheck();
- 
-                 TriggerDataDownload(dashboard.GetTrackedGames(), dashboard.SavedApiKey);
-                 StartupManager.RefreshPathIfEnabled();
-@@ -194,10 +196,17 @@ namespace AchievementTracker
-             trayIcon.ContextMenuStrip.Items.Add("Test milestone popup", null, (s, e) => ShowTestMilestone());
-             trayIcon.ContextMenuStrip.Items.Add("-");
-             trayIcon.ContextMenuStrip.Items.Add(startItem);
-+            trayIcon.ContextMenuStrip.Items.Add("Check for updates", null, (s, e) => CheckForUpdatesNow());
-+            trayIcon.BalloonTipClicked += (s, e) =>
-+            {
-+                if (pendingUpdateUrl != null) OpenUrl(pendingUpdateUrl);
-+            };
-+            trayIcon.BalloonTipClosed += (s, e) => pendingUpdateUrl = null;
-             trayIcon.ContextMenuStrip.Items.Add("-");
-             trayIcon.ContextMenuStrip.Items.Add("Exit Tracker", null, (s, e) =>
-             {
-                 if (trayIcon != null) trayIcon.Visible = false;
-+                SessionTracker.Stop();
-                 OverlayServer.Stop();
-                 Environment.Exit(0);
-             });
-@@ -253,20 +262,17 @@ namespace AchievementTracker
-                     AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
- 
-                     // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
--                    string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
--
--                    foreach (string emu in emuFolders)
-+                    foreach (var source in EmulatorSources.IniDirs(appId))
-                     {
--                        string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
-+                        string emuDir = source.Dir;
-+                        // Emulators we only watch when they are already installed (RLD!) do not get an empty folder made for them.
-+                        if (!source.CreateMissing && !Directory.Exists(Path.GetDirectoryName(emuDir))) continue;
-                         Directory.CreateDirectory(emuDir);
- 
--                        // Pre-scan directories to set baseline
--                        string iniPath = Path.Combine(emuDir, "achievements.ini");
--                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "remote", "achievements.ini");
--                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "achievements");
--                        if (!File.Exists(iniPath)) iniPath = Path.Combine(emuDir, "Stats", "Achievements");
--
--                        ParseIniForBaseline(appId, iniPath);
-+                        // Pre-scan the whole folder (any depth, e.g. OnlineFix\<id>\Stats\Achievements.ini)
-+                        // so unlocks that already exist are not announced again and count in the Library.
-+                        foreach (string iniFile in FindAchievementFiles(emuDir))
-+                            ParseIniForBaseline(appId, iniFile);
- 
-                         // Watch the whole directory including subfolders to catch everything
-                         AttachWatcher(emuDir, "*", (s, e) => {
-@@ -275,6 +281,16 @@ namespace AchievementTracker
-                                 ParseIniForChanges(appId, e.FullPath);
-                         });
-                     }
-+
-+                    // 3. WATCH EMPRESS (Goldberg-style achievements.json)
-+                    foreach (var empress in EmulatorSources.EmpressDirs(appId))
-+                    {
-+                        if (!Directory.Exists(Path.GetDirectoryName(empress.Dir))) continue;   // only where EMPRESS is installed
-+                        Directory.CreateDirectory(empress.Dir);
-+                        foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
-+                            LoadBaselineState(appId, file);
-+                        AttachWatcher(empress.Dir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId));
-+                    }
-                 }
-                 catch (Exception ex)
-                 {
-@@ -287,6 +303,22 @@ namespace AchievementTracker
-             NotifyProgressChanged();
-         }
- 
-+    // Every achievement/stats file below an emulator folder, whatever its depth or extension.
-+        static List<string> FindAchievementFiles(string directory)
-+        {
-+            List<string> found = new List<string>();
-+            try
-+            {
-+                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-+                {
-+                    string name = Path.GetFileName(file).ToLowerInvariant();
-+                    if (name.Contains("achievement") || name.Contains("stats")) found.Add(file);
-+                }
-+            }
-+            catch { }
-+            return found;
-+        }
-+
-     static void AttachWatcher(string directory, string filter, FileSystemEventHandler onChanged)
-         {
-             FileSystemWatcher watcher = new FileSystemWatcher(directory, filter)
-@@ -533,7 +565,7 @@ namespace AchievementTracker
-             {
-                 string prefix = appId + "_";
-                 int total = achievementNames.Keys.Count(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
--                if (total < 4) return;   // the names come from Steam (needs your API key); with so few achievements percentages mean little
-+                if (total < 4) return;   // the names come from Steam; with so few achievements percentages mean little
- 
-                 int unlocked = previousState.Count(entry => entry.Value && entry.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                 unlocked = Math.Min(unlocked, total);
-@@ -602,15 +634,13 @@ namespace AchievementTracker
-             string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
-             if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
- 
--            (string Label, string Sub)[] emulators =
-+            foreach (var emulator in EmulatorSources.IniDirs(appId))
-             {
--                ("CODEX", @"Steam\CODEX"), ("RUNE", @"Steam\RUNE"), ("FLT", @"Steam\FLT"),
--                ("TENOKE", @"Steam\TENOKE"), ("OnlineFix", "OnlineFix")
--            };
--            foreach (var emulator in emulators)
-+                if (includeMissing || Directory.Exists(emulator.Dir)) folders.Add((emulator.Label, emulator.Dir));
-+            }
-+            foreach (var empress in EmulatorSources.EmpressDirs(appId))
-             {
--                string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
--                if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
-+                if (includeMissing || Directory.Exists(empress.Dir)) folders.Add((empress.Label, empress.Dir));
-             }
-             return folders;
-         }
-@@ -676,17 +706,15 @@ namespace AchievementTracker
- 
-         static async Task DownloadAllGameData(List<TrackedGame> games, string apiKey)
-         {
--            bool hasKey = !string.IsNullOrWhiteSpace(apiKey);
--
-             foreach (var game in games)
-             {
--                if (hasKey) await FetchSteamData(game.AppId, apiKey);
--                await FetchRarity(game.AppId);   // public data, no key needed
-+                await FetchSteamData(game.AppId, apiKey);   // no key needed; the key is only a fallback
-+                await FetchRarity(game.AppId);              // public data, no key needed
-             }
- 
-             try
-             {
--                if (hasKey)
-+                if (games.Count > 0)
-                 {
-                     foreach (var game in games) LoadGseAchievementBaselines(game.AppId);
-                     File.WriteAllText(dictionaryPath, JsonSerializer.Serialize(achievementNames, new JsonSerializerOptions { WriteIndented = true }));
-@@ -765,23 +793,27 @@ namespace AchievementTracker
-         {
-             try
-             {
--                string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
--                HttpResponseMessage response = await httpClient.GetAsync(url);
--                if (response.IsSuccessStatusCode)
-+                // Keyless first (also gives real descriptions for hidden achievements); the API key is only a fallback.
-+                string? json = await SteamSchema.TryFetchKeylessAsLegacyJsonAsync(httpClient, appId);
-+                if (json == null && !string.IsNullOrWhiteSpace(apiKey))
-+                {
-+                    string url = $"https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={apiKey}&appid={appId}";
-+                    using HttpResponseMessage response = await httpClient.GetAsync(url);
-+                    if (response.IsSuccessStatusCode) json = await response.Content.ReadAsStringAsync();
-+                }
-+                if (json == null) return;
-+
-+                using JsonDocument doc = JsonDocument.Parse(json);
-+                if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
-                 {
--                    string json = await response.Content.ReadAsStringAsync();
--                    using JsonDocument doc = JsonDocument.Parse(json);
--                    if (doc.RootElement.TryGetProperty("game", out JsonElement gameElement) && gameElement.TryGetProperty("availableGameStats", out JsonElement statsElement) && statsElement.TryGetProperty("achievements", out JsonElement achievementsElement))
-+                    foreach (JsonElement ach in achievementsElement.EnumerateArray())
-                     {
--                        foreach (JsonElement ach in achievementsElement.EnumerateArray())
--                        {
--                            string internalName = ach.GetProperty("name").GetString() ?? "";
--                            string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
--                            string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
--                            
--                            achievementNames[$"{appId}_{internalName}"] = displayName;
--                            achievementIcons[$"{appId}_{internalName}"] = iconUrl;
--                        }
-+                        string internalName = ach.GetProperty("name").GetString() ?? "";
-+                        string displayName = ach.GetProperty("displayName").GetString() ?? internalName;
-+                        string iconUrl = ach.TryGetProperty("icon", out JsonElement iconEl) ? iconEl.GetString() ?? "" : "";
-+
-+                        achievementNames[$"{appId}_{internalName}"] = displayName;
-+                        achievementIcons[$"{appId}_{internalName}"] = iconUrl;
-                     }
-                 }
-             } catch { }
-@@ -873,6 +905,89 @@ namespace AchievementTracker
-         public static void ShowTestPopup(string? style = null) =>
-             ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
- 
-+        // ---- updates ----
-+        static string? pendingUpdateUrl;
-+
-+        static void OpenUrl(string url)
-+        {
-+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
-+        }
-+
-+        // Quietly checks a few seconds after startup, at most once a day, and only tells you if something newer exists.
-+        static void StartAutoUpdateCheck()
-+        {
-+            _ = Task.Run(async () =>
-+            {
-+                try
-+                {
-+                    await Task.Delay(20000);
-+                    AppSettings settings = AppSettings.Current;
-+                    if (!settings.AutoUpdateCheck) return;
-+                    if (DateTime.UtcNow - settings.LastUpdateCheckUtc < TimeSpan.FromHours(24)) return;
-+
-+                    UpdateResult result = await UpdateChecker.CheckAsync();
-+                    if (!result.Ok) return;
-+                    settings.LastUpdateCheckUtc = DateTime.UtcNow;
-+                    AppSettings.Save();
-+                    if (!result.UpdateAvailable) return;
-+
-+                    uiMarshal?.BeginInvoke(new Action(() =>
-+                    {
-+                        if (trayIcon == null) return;
-+                        pendingUpdateUrl = result.Url;
-+                        trayIcon.BalloonTipTitle = "Update available";
-+                        trayIcon.BalloonTipText = "Achievement Tracker " + result.LatestVersion + " is out. Click to open the download page.";
-+                        trayIcon.BalloonTipIcon = ToolTipIcon.Info;
-+                        trayIcon.ShowBalloonTip(8000);
-+                    }));
-+                }
-+                catch (Exception ex)
-+                {
-+                    AppLog.WriteError("update-check-failed", ex);
-+                }
-+            });
-+        }
-+
-+        // The "Check for updates" tray item and Settings button: always answers with a message.
-+        public static async void CheckForUpdatesNow()
-+        {
-+            UpdateResult result = await UpdateChecker.CheckAsync();
-+            if (result.Ok)
-+            {
-+                AppSettings.Current.LastUpdateCheckUtc = DateTime.UtcNow;
-+                AppSettings.Save();
-+            }
-+
-+            if (!result.Ok)
-+            {
-+                MessageBox.Show("Could not reach GitHub to look for updates. Check your internet connection and try again.",
-+                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
-+            }
-+            else if (result.UpdateAvailable)
-+            {
-+                DialogResult answer = MessageBox.Show(
-+                    "Version " + result.LatestVersion + " is available. You have " + UpdateChecker.CurrentText + ".\n\nOpen the download page?",
-+                    "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-+                if (answer == DialogResult.Yes) OpenUrl(result.Url);
-+            }
-+            else
-+            {
-+                MessageBox.Show("You are up to date (version " + UpdateChecker.CurrentText + ").",
-+                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
-+            }
-+        }
-+
-+        // Shown by SessionTracker when a game closes.
-+        public static void ShowSessionRecap(string appId, string game, string playTime, int unlocks) => ShowPopup(new PopupData
-+        {
-+            Name = game + ": " + playTime + " played",
-+            Header = "Session recap",
-+            RightText = unlocks == 0 ? "No unlocks" : unlocks == 1 ? "1 unlock" : unlocks + " unlocks",
-+            Highlight = unlocks > 0,
-+            CoverAppId = appId,
-+            AppId = appId
-+        });
-+
-         public static void ShowTestMilestone() => ShowPopup(new PopupData
-         {
-             Name = "Test Game: 50% complete",
-diff --git a/README.md b/README.md
-index 1a82b4a..2afc912 100644
---- a/README.md
-+++ b/README.md
-@@ -31,7 +31,7 @@ Because this application is built as a self-contained `.exe`, no installation wi
- 
- Add games to the Library with their Steam App IDs. The app does not import your Steam library or require your Steam ID64.
- 
--An optional Steam Web API key lets the app load achievement schemas, names, icons, and rarity data for tracked games. To add one:
-+Achievement names, descriptions, icons and rarity load from Steam without any setup. An optional Steam Web API key is only used as a fallback if Steam's keyless list is unavailable for a game. To add one:
- 
- 1. Get a key from the [Steam Web API key page](https://steamcommunity.com/dev/apikey).
- 2. Open **Settings** from the app dashboard.
-@@ -97,8 +97,8 @@ Open **Settings** in the app to use the **Test popup** button, switch the **Desk
- * **Activity:** every unlock is recorded (newest 500 are kept) and listed on the **Activity** tab with the game, time and rarity. Turn on **Screenshot on unlock** to also save a picture of your game to `Pictures\AchievementTracker\<game>\`; double-click an entry to open its screenshot. Screenshots work in Borderless or Windowed mode, in true fullscreen they can come out black.
- * **Search and filters:** in a game's achievement list, search by name or description and switch between All, Unlocked and Locked.
- * **Timeline:** each unlocked achievement shows the date you got it, a bar chart in the header shows when you unlocked things (per day, week or month) and how many days it took, and the **Recent** filter lists your unlocks newest first. The dates come from the emulator's own files (`UnlockTime` in CODEX-style files, `earned_time` for Goldberg).
--* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. It needs your Steam API key, because the totals come from Steam. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
--* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, so save your Steam API key first. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
-+* **Progress in the Library:** every game card shows how many achievements you have (for example "12 of 24 unlocked"), a percentage and a progress bar that turns green when you finish the game. The totals come from Steam's public achievement list, so no API key is needed. Ultra rare unlocks (under 5% of players) get a gold border on the popup, on screen and in OBS.
-+* **Milestone popups:** when an unlock takes a game past 25, 50, 75 or 100 percent of its achievements, a special popup shows the game's cover art and how far you are (for example "Elden Ring: 50% complete, 12 of 24"). It needs the game's achievement names, which the app loads from Steam by itself. Switch it off under **Settings, General**, or try it with **Test milestone popup** in the tray menu.
- * **Start with Windows:** turn it on in **Settings, General** (or from the tray menu) and the tracker starts hidden in the tray when you log in, so no unlock is missed. The tray menu also has **Open Activity** and **Test popup**. It uses your own Run list in the registry, so no administrator rights are needed. If you move the app, start it once from its new place and it fixes its own entry.
- * **Stats and export:** the **Activity** tab shows unlocks this week, your rarest unlock, your most active game and your daily streak, and **Export CSV** saves the whole history as a file Excel opens correctly.
- * **Diagnostics export:** choose **Settings → General → Export diagnostics** to create a ZIP with app/system status and the tracker's event log. The export excludes the Steam API key, tracked game names and App IDs, save files, screenshots, and configured folder paths.
-diff --git a/SessionTracker.cs b/SessionTracker.cs
-new file mode 100644
-index 0000000..81044e3
---- /dev/null
-+++ b/SessionTracker.cs
-@@ -0,0 +1,344 @@
-+using System;
-+using System.Collections.Generic;
-+using System.Diagnostics;
-+using System.IO;
-+using System.Linq;
-+using System.Runtime.InteropServices;
-+using System.Text;
-+using System.Text.Json;
-+using System.Threading;
-+using System.Threading.Tasks;
-+
-+namespace AchievementTracker
-+{
-+    public class PlaySession
-+    {
-+        public string AppId { get; set; } = "";
-+        public string GameName { get; set; } = "";
-+        public DateTime StartUtc { get; set; }
-+        public DateTime EndUtc { get; set; }
-+        public int Seconds { get; set; }
-+        public int Unlocks { get; set; }
-+    }
-+
-+    /// <summary>
-+    /// Notices when a tracked game starts and stops, keeps play time, shows a recap popup and
-+    /// (optionally) makes a backup when the game closes. Sessions are saved in
-+    /// %APPDATA%\AchievementTracker\play_sessions.json (the newest 1000 are kept).
-+    ///
-+    /// A running program is matched to a tracked game in this order:
-+    ///   1. the game's install folder, when known (Detect from .exe);
-+    ///   2. a steam_appid.txt next to the program (or up to 3 folders above it) holding the App ID;
-+    ///   3. a folder in the program's path whose name equals the game's name.
-+    /// </summary>
-+    public static class SessionTracker
-+    {
-+        private const int PollMilliseconds = 5000;
-+        private const int MissesBeforeEnd = 3;      // the game must be gone for about 15 seconds
-+        private const int MinimumSeconds = 60;      // shorter runs (launcher checks, crashes) are ignored
-+        private const int MaxSessions = 1000;
-+
-+        private sealed class ActiveSession
-+        {
-+            public DateTime StartUtc;
-+            public DateTime LastSeenUtc;
-+            public int Misses;
-+            public string GameName = "";
-+        }
-+
-+        private static readonly object Gate = new object();
-+        private static readonly Dictionary<string, ActiveSession> active = new Dictionary<string, ActiveSession>();
-+        private static readonly Dictionary<int, string?> processCache = new Dictionary<int, string?>();   // process id -> App ID (or null)
-+        private static List<PlaySession> sessions = Load();
-+        private static Dictionary<string, int> totals = BuildTotals();
-+        private static System.Threading.Timer? timer;
-+        private static int polling;
-+
-+        public static event EventHandler? Changed;
-+
-+        public static string FilePath => Path.Combine(
-+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AchievementTracker", "play_sessions.json");
-+
-+        public static void Start()
-+        {
-+            if (timer != null) return;
-+            timer = new System.Threading.Timer(_ => Poll(), null, 8000, PollMilliseconds);
-+        }
-+
-+        /// <summary>Called when the app exits: saves any session still running, without popups or backups.</summary>
-+        public static void Stop()
-+        {
-+            timer?.Dispose();
-+            timer = null;
-+            List<string> ids;
-+            lock (Gate) ids = active.Keys.ToList();
-+            foreach (string id in ids) End(id, silent: true);
-+        }
-+
-+        /// <summary>Total play time of a game in seconds (0 if never seen running).</summary>
-+        public static int TotalSeconds(string appId)
-+        {
-+            lock (Gate) return totals.TryGetValue(appId, out int seconds) ? seconds : 0;
-+        }
-+
-+        public static string FormatPlayTime(int seconds)
-+        {
-+            if (seconds < 60) return "under a minute";
-+            int hours = seconds / 3600;
-+            int minutes = (seconds % 3600) / 60;
-+            if (hours == 0) return minutes + "m";
-+            return minutes == 0 ? hours + "h" : hours + "h " + minutes + "m";
-+        }
-+
-+        // ------------------------------------------------------------ detection
-+
-+        private static void Poll()
-+        {
-+            if (Interlocked.Exchange(ref polling, 1) == 1) return;   // the last poll is still running
-+            try
-+            {
-+                List<TrackedGame> games = Program.GetTrackedGamesSnapshot();
-+                HashSet<string> running = FindRunningGames(games);
-+                Dictionary<string, string> names = games
-+                    .Where(g => g.AppId.Length > 0)
-+                    .GroupBy(g => g.AppId)
-+                    .ToDictionary(g => g.Key, g => g.First().Name);
-+
-+                List<string> finished = new List<string>();
-+                lock (Gate)
-+                {
-+                    DateTime now = DateTime.UtcNow;
-+                    foreach (string appId in running)
-+                    {
-+                        if (!active.TryGetValue(appId, out ActiveSession? session))
-+                        {
-+                            active[appId] = new ActiveSession
-+                            {
-+                                StartUtc = now,
-+                                LastSeenUtc = now,
-+                                GameName = names.TryGetValue(appId, out string? n) ? n : "App " + appId
-+                            };
-+                        }
-+                        else
-+                        {
-+                            session.LastSeenUtc = now;
-+                            session.Misses = 0;
-+                        }
-+                    }
-+                    foreach (var pair in active)
-+                    {
-+                        if (running.Contains(pair.Key)) continue;
-+                        pair.Value.Misses++;
-+                        if (pair.Value.Misses >= MissesBeforeEnd) finished.Add(pair.Key);
-+                    }
-+                }
-+                foreach (string appId in finished) End(appId, silent: false);
-+            }
-+            catch (Exception ex)
-+            {
-+                AppLog.WriteError("session-poll-failed", ex);
-+            }
-+            finally
-+            {
-+                Interlocked.Exchange(ref polling, 0);
-+            }
-+        }
-+
-+        private static HashSet<string> FindRunningGames(List<TrackedGame> games)
-+        {
-+            HashSet<string> found = new HashSet<string>();
-+            if (games.Count == 0) return found;
-+
-+            string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-+            Process[] processes = Process.GetProcesses();
-+            HashSet<int> alive = new HashSet<int>();
-+            try
-+            {
-+                foreach (Process process in processes)
-+                {
-+                    int pid = process.Id;
-+                    alive.Add(pid);
-+
-+                    string? appId;
-+                    if (!processCache.TryGetValue(pid, out appId))
-+                    {
-+                        appId = null;
-+                        string? path = QueryImagePath(pid);
-+                        if (!string.IsNullOrEmpty(path) &&
-+                            !path.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase))
-+                        {
-+                            appId = MatchGame(path, games);
-+                        }
-+                        processCache[pid] = appId;
-+                    }
-+                    if (appId != null) found.Add(appId);
-+                }
-+            }
-+            finally
-+            {
-+                foreach (Process process in processes) process.Dispose();
-+            }
-+
-+            foreach (int pid in processCache.Keys.Where(pid => !alive.Contains(pid)).ToList())
-+                processCache.Remove(pid);
-+            return found;
-+        }
-+
-+        private static string? MatchGame(string exePath, List<TrackedGame> games)
-+        {
-+            // 1. the install folder, when it is known
-+            foreach (TrackedGame game in games)
-+            {
-+                if (game.AppId.Length == 0 || string.IsNullOrWhiteSpace(game.InstallDir)) continue;
-+                string dir = game.InstallDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
-+                if (exePath.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return game.AppId;
-+            }
-+
-+            // 2. steam_appid.txt next to the program or up to three folders above it
-+            try
-+            {
-+                string? folder = Path.GetDirectoryName(exePath);
-+                for (int level = 0; level < 4 && !string.IsNullOrEmpty(folder); level++)
-+                {
-+                    string file = Path.Combine(folder, "steam_appid.txt");
-+                    if (File.Exists(file))
-+                    {
-+                        string id = File.ReadAllText(file).Trim();
-+                        if (games.Any(g => g.AppId == id)) return id;
-+                    }
-+                    folder = Path.GetDirectoryName(folder);
-+                }
-+            }
-+            catch { }
-+
-+            // 3. a folder in the path that is named like the game
-+            string[] parts = exePath.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-+            for (int i = 1; i < parts.Length - 1; i++)
-+            {
-+                string folderName = Normalize(parts[i]);
-+                if (folderName.Length < 4) continue;
-+                foreach (TrackedGame game in games)
-+                {
-+                    if (game.AppId.Length > 0 && Normalize(game.Name) == folderName) return game.AppId;
-+                }
-+            }
-+            return null;
-+        }
-+
-+        private static string Normalize(string text)
-+        {
-+            StringBuilder sb = new StringBuilder();
-+            foreach (char c in text)
-+            {
-+                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
-+            }
-+            return sb.ToString();
-+        }
-+
-+        // Reads a program's path without needing admin rights (Process.MainModule fails for many processes).
-+        private const uint ProcessQueryLimitedInformation = 0x1000;
-+
-+        [DllImport("kernel32.dll", SetLastError = true)]
-+        private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
-+
-+        [DllImport("kernel32.dll", SetLastError = true)]
-+        private static extern bool CloseHandle(IntPtr handle);
-+
-+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-+        private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
-+
-+        private static string? QueryImagePath(int pid)
-+        {
-+            IntPtr handle = IntPtr.Zero;
-+            try
-+            {
-+                handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
-+                if (handle == IntPtr.Zero) return null;
-+                StringBuilder sb = new StringBuilder(1024);
-+                int size = sb.Capacity;
-+                return QueryFullProcessImageName(handle, 0, sb, ref size) ? sb.ToString(0, size) : null;
-+            }
-+            catch
-+            {
-+                return null;
-+            }
-+            finally
-+            {
-+                if (handle != IntPtr.Zero) CloseHandle(handle);
-+            }
-+        }
-+
-+        // ------------------------------------------------------------ ending a session
-+
-+        private static void End(string appId, bool silent)
-+        {
-+            ActiveSession? session;
-+            lock (Gate)
-+            {
-+                if (!active.TryGetValue(appId, out session)) return;
-+                active.Remove(appId);
-+            }
-+
-+            int seconds = (int)(session.LastSeenUtc - session.StartUtc).TotalSeconds;
-+            if (seconds < MinimumSeconds) return;
-+
-+            int unlocks = UnlockHistory.Snapshot().Count(e => e.AppId == appId && e.TimeUtc >= session.StartUtc);
-+            PlaySession finished = new PlaySession
-+            {
-+                AppId = appId,
-+                GameName = session.GameName,
-+                StartUtc = session.StartUtc,
-+                EndUtc = session.LastSeenUtc,
-+                Seconds = seconds,
-+                Unlocks = unlocks
-+            };
-+
-+            lock (Gate)
-+            {
-+                sessions.Add(finished);
-+                if (sessions.Count > MaxSessions) sessions = sessions.Skip(sessions.Count - MaxSessions).ToList();
-+                totals = BuildTotals();
-+                Save();
-+            }
-+            AppLog.WriteInfo("session-ended");
-+            Changed?.Invoke(null, EventArgs.Empty);
-+
-+            if (silent) return;
-+
-+            AppSettings settings = AppSettings.Current;
-+            if (settings.SessionRecap)
-+                Program.ShowSessionRecap(appId, session.GameName, FormatPlayTime(seconds), unlocks);
-+
-+            if (settings.BackupWhenGameCloses && settings.AutoBackup && !string.IsNullOrWhiteSpace(settings.BackupFolder))
-+                Task.Run(() => BackupService.RunNow(Program.GetTrackedGamesSnapshot()));
-+        }
-+
-+        // ------------------------------------------------------------ storage
-+
-+        private static List<PlaySession> Load()
-+        {
-+            try
-+            {
-+                if (File.Exists(FilePath))
-+                    return JsonSerializer.Deserialize<List<PlaySession>>(File.ReadAllText(FilePath)) ?? new List<PlaySession>();
-+            }
-+            catch { }
-+            return new List<PlaySession>();
-+        }
-+
-+        private static Dictionary<string, int> BuildTotals()
-+        {
-+            return sessions.GroupBy(s => s.AppId).ToDictionary(g => g.Key, g => g.Sum(s => s.Seconds));
-+        }
-+
-+        private static void Save()
-+        {
-+            try
-+            {
-+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-+                File.WriteAllText(FilePath, JsonSerializer.Serialize(sessions, new JsonSerializerOptions { WriteIndented = true }));
-+            }
-+            catch { }
-+        }
-+    }
-+}
-diff --git a/SmartFind.cs b/SmartFind.cs
-new file mode 100644
-index 0000000..4d34ddd
---- /dev/null
-+++ b/SmartFind.cs
-@@ -0,0 +1,77 @@
-+using System;
-+using System.Collections.Generic;
-+using System.IO;
-+using System.Linq;
-+
-+namespace AchievementTracker
-+{
-+    public class FoundGame
-+    {
-+        public string AppId { get; set; } = "";
-+        public string Source { get; set; } = "";   // where it was found, e.g. "OnlineFix"
-+    }
-+
-+    /// <summary>
-+    /// Looks through the emulator folders for games that already have achievement files
-+    /// but are not tracked yet. It only reads folder and file names; nothing is changed.
-+    /// </summary>
-+    public static class SmartFind
-+    {
-+        public static List<FoundGame> Scan(IEnumerable<string> trackedAppIds)
-+        {
-+            HashSet<string> tracked = new HashSet<string>(trackedAppIds);
-+            Dictionary<string, FoundGame> found = new Dictionary<string, FoundGame>();
-+
-+            foreach (var root in EmulatorSources.IniRoots())
-+                ScanRoot(root.Root, root.Label, tracked, found);
-+            foreach (var root in EmulatorSources.EmpressRoots())
-+                ScanRoot(root.Root, root.Label, tracked, found);
-+
-+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-+            ScanRoot(Path.Combine(appData, "Goldberg SteamEmu Saves"), "Goldberg", tracked, found);
-+            ScanRoot(Path.Combine(appData, "GSE Saves"), "GSE Saves", tracked, found);
-+
-+            return found.Values.OrderBy(f => long.TryParse(f.AppId, out long id) ? id : long.MaxValue).ToList();
-+        }
-+
-+        private static void ScanRoot(string root, string label, HashSet<string> tracked, Dictionary<string, FoundGame> found)
-+        {
-+            try
-+            {
-+                if (!Directory.Exists(root)) return;
-+                foreach (string dir in Directory.EnumerateDirectories(root))
-+                {
-+                    string id = Path.GetFileName(dir);
-+                    if (id.Length == 0 || id.Length > 10 || !id.All(char.IsDigit)) continue;
-+                    if (id == "480" || id == "0") continue;          // 480 is Valve's test app, 0 is not a game
-+                    if (tracked.Contains(id)) continue;
-+                    if (!HasAchievementFile(dir)) continue;
-+
-+                    if (found.TryGetValue(id, out FoundGame? existing))
-+                    {
-+                        if (!existing.Source.Contains(label)) existing.Source += ", " + label;
-+                    }
-+                    else
-+                    {
-+                        found[id] = new FoundGame { AppId = id, Source = label };
-+                    }
-+                }
-+            }
-+            catch { }   // a folder we may not read: skip it
-+        }
-+
-+        private static bool HasAchievementFile(string directory)
-+        {
-+            try
-+            {
-+                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-+                {
-+                    string name = Path.GetFileName(file).ToLowerInvariant();
-+                    if (name.Contains("achievement")) return true;
-+                }
-+            }
-+            catch { }
-+            return false;
-+        }
-+    }
-+}
-diff --git a/SmartFindWindow.cs b/SmartFindWindow.cs
-new file mode 100644
-index 0000000..003f96c
---- /dev/null
-+++ b/SmartFindWindow.cs
-@@ -0,0 +1,150 @@
-+using System;
-+using System.Collections.Generic;
-+using System.Drawing;
-+using System.Linq;
-+using System.Threading.Tasks;
-+using System.Windows.Forms;
-+
-+namespace AchievementTracker
-+{
-+    /// <summary>Lists games found by SmartFind, with their names from Steam, and adds the ticked ones.</summary>
-+    public class SmartFindWindow : Form
-+    {
-+        private readonly MainWindow owner;
-+        private readonly List<(FoundGame Game, CheckBox Box, string Name)> rows = new List<(FoundGame, CheckBox, string)>();
-+        private readonly Label status;
-+        private readonly FlowLayoutPanel list;
-+        private readonly FlatButton addButton;
-+        private readonly Dictionary<string, string> names = new Dictionary<string, string>();
-+
-+        public SmartFindWindow(MainWindow owner)
-+        {
-+            this.owner = owner;
-+
-+            Text = "Smart Find";
-+            ClientSize = new Size(640, 560);
-+            MinimumSize = new Size(520, 440);
-+            BackColor = Theme.Base;
-+            ForeColor = Theme.Text;
-+            Font = Theme.Body;
-+            StartPosition = FormStartPosition.CenterParent;
-+            DoubleBuffered = true;
-+            Icon? appIcon = AppPaths.LoadIcon();
-+            if (appIcon != null) Icon = appIcon;
-+            Theme.StyleWindow(this);
-+
-+            Panel bottom = new Panel { Dock = DockStyle.Bottom, Height = 70, BackColor = Theme.Base };
-+            addButton = new FlatButton { Text = "Add selected", Kind = ButtonKind.Primary, Enabled = false };
-+            FlatButton closeButton = new FlatButton { Text = "Close", Kind = ButtonKind.Secondary };
-+            closeButton.Click += (s, e) => Close();
-+            addButton.Click += (s, e) => AddSelected();
-+            bottom.Controls.Add(addButton);
-+            bottom.Controls.Add(closeButton);
-+            bottom.Resize += (s, e) =>
-+            {
-+                closeButton.SetBounds(bottom.Width - 20 - 110, 16, 110, 38);
-+                addButton.SetBounds(bottom.Width - 20 - 110 - 10 - 150, 16, 150, 38);
-+            };
-+
-+            Panel top = new Panel { Dock = DockStyle.Top, Height = 104, BackColor = Theme.Base };
-+            Label title = new Label { Text = "Smart Find", Font = Theme.HeadFont(18f), ForeColor = Theme.Text, BackColor = Theme.Base, AutoSize = true, Location = new Point(24, 18) };
-+            Label hint = new Label
-+            {
-+                Text = "Games that already have achievement files on this PC (CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix, Goldberg, GSE) but are not tracked yet. Only folder and file names are read.",
-+                Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Base, Location = new Point(24, 52), Size = new Size(580, 40)
-+            };
-+            top.Controls.Add(title);
-+            top.Controls.Add(hint);
-+            top.Resize += (s, e) => hint.Width = Math.Max(100, top.Width - 48);
-+
-+            status = new Label { Text = "Scanning...", Font = Theme.Body, ForeColor = Theme.Muted, BackColor = Theme.Base, Dock = DockStyle.Top, Height = 30, Padding = new Padding(24, 4, 0, 0) };
-+
-+            list = new FlowLayoutPanel
-+            {
-+                Dock = DockStyle.Fill,
-+                FlowDirection = FlowDirection.TopDown,
-+                WrapContents = false,
-+                AutoScroll = true,
-+                BackColor = Theme.Surface,
-+                Padding = new Padding(16, 8, 8, 8)
-+            };
-+
-+            Controls.Add(list);
-+            Controls.Add(status);
-+            Controls.Add(top);
-+            Controls.Add(bottom);
-+
-+            Shown += async (s, e) => await ScanAsync();
-+        }
-+
-+        private async Task ScanAsync()
-+        {
-+            List<string> trackedIds = owner.GetTrackedGames().Select(g => g.AppId).ToList();
-+            List<FoundGame> found = await Task.Run(() => SmartFind.Scan(trackedIds));
-+            if (IsDisposed) return;
-+
-+            if (found.Count == 0)
-+            {
-+                status.Text = "No new games found. Everything with achievement files here is already tracked.";
-+                return;
-+            }
-+
-+            status.Text = found.Count + (found.Count == 1 ? " game found. Tick the ones to add." : " games found. Tick the ones to add.");
-+            foreach (FoundGame game in found)
-+            {
-+                CheckBox box = new CheckBox
-+                {
-+                    Text = "App " + game.AppId + "   ·   " + game.Source,
-+                    Checked = true,
-+                    AutoSize = true,
-+                    Font = Theme.Body,
-+                    ForeColor = Theme.Text,
-+                    BackColor = Theme.Surface,
-+                    FlatStyle = FlatStyle.Flat,
-+                    Margin = new Padding(0, 4, 0, 4)
-+                };
-+                box.CheckedChanged += (s, e) => UpdateAddButton();
-+                list.Controls.Add(box);
-+                rows.Add((game, box, ""));
-+            }
-+            UpdateAddButton();
-+
-+            // Names come from Steam one at a time, so the list fills in while you read it.
-+            for (int i = 0; i < rows.Count; i++)
-+            {
-+                FoundGame game = rows[i].Game;
-+                CheckBox box = rows[i].Box;
-+                LookupResult result = await SteamStore.LookupAsync(game.AppId);
-+                if (IsDisposed) return;
-+                if (result.Status == LookupStatus.Found)
-+                {
-+                    names[game.AppId] = result.Name;
-+                    box.Text = result.Name + "   ·   App " + game.AppId + "   ·   " + game.Source;
-+                }
-+                else if (result.Status == LookupStatus.NotFound)
-+                {
-+                    box.Checked = false;   // Steam does not know it: leave it for the user to decide
-+                    box.Text = "Unknown on Steam   ·   App " + game.AppId + "   ·   " + game.Source;
-+                }
-+            }
-+        }
-+
-+        private void UpdateAddButton()
-+        {
-+            int count = rows.Count(r => r.Box.Checked);
-+            addButton.Enabled = count > 0;
-+            addButton.Text = count > 0 ? "Add " + count + (count == 1 ? " game" : " games") : "Add selected";
-+        }
-+
-+        private void AddSelected()
-+        {
-+            List<(string Name, string AppId)> chosen = rows
-+                .Where(r => r.Box.Checked)
-+                .Select(r => (names.TryGetValue(r.Game.AppId, out string? n) ? n : "App " + r.Game.AppId, r.Game.AppId))
-+                .ToList();
-+            if (chosen.Count == 0) return;
-+            owner.AddFoundGames(chosen);
-+            Close();
-+        }
-+    }
-+}
-diff --git a/SteamSchema.cs b/SteamSchema.cs
-new file mode 100644
-index 0000000..e7b3c8a
---- /dev/null
-+++ b/SteamSchema.cs
-@@ -0,0 +1,79 @@
-+using System;
-+using System.IO;
-+using System.Net.Http;
-+using System.Text;
-+using System.Text.Json;
-+using System.Threading.Tasks;
-+
-+namespace AchievementTracker
-+{
-+    /// <summary>
-+    /// Loads a game's achievement list from Steam without an API key
-+    /// (IPlayerService/GetGameAchievements). The answer is converted to the same JSON shape that the
-+    /// older key-based GetSchemaForGame call returns, so the rest of the app can read both the same way.
-+    /// Unlike the old call, this one also gives real descriptions for hidden achievements.
-+    /// </summary>
-+    public static class SteamSchema
-+    {
-+        const string IconBase = "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/";
-+
-+        /// <summary>Returns the list as legacy-shaped JSON, or null if Steam did not give a usable answer.</summary>
-+        public static async Task<string?> TryFetchKeylessAsLegacyJsonAsync(HttpClient client, string appId)
-+        {
-+            try
-+            {
-+                if (!uint.TryParse(appId, out _)) return null;
-+                string url = $"https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/?appid={appId}&language=english";
-+                using HttpResponseMessage response = await client.GetAsync(url);
-+                if (!response.IsSuccessStatusCode) return null;
-+
-+                using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-+                if (!doc.RootElement.TryGetProperty("response", out JsonElement body) ||
-+                    !body.TryGetProperty("achievements", out JsonElement list) ||
-+                    list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0) return null;
-+
-+                using var stream = new MemoryStream();
-+                using (var w = new Utf8JsonWriter(stream))
-+                {
-+                    w.WriteStartObject();
-+                    w.WriteStartObject("game");
-+                    w.WriteStartObject("availableGameStats");
-+                    w.WriteStartArray("achievements");
-+                    foreach (JsonElement a in list.EnumerateArray())
-+                    {
-+                        string name = Str(a, "internal_name");
-+                        if (name.Length == 0) continue;
-+                        w.WriteStartObject();
-+                        w.WriteString("name", name);
-+                        w.WriteString("displayName", Str(a, "localized_name", name));
-+                        w.WriteString("description", Str(a, "localized_desc"));
-+                        bool hidden = a.TryGetProperty("hidden", out JsonElement h) &&
-+                                      (h.ValueKind == JsonValueKind.True || (h.ValueKind == JsonValueKind.Number && h.GetInt32() == 1));
-+                        w.WriteNumber("hidden", hidden ? 1 : 0);
-+                        string icon = Str(a, "icon");
-+                        string gray = Str(a, "icon_gray");
-+                        w.WriteString("icon", icon.Length > 0 ? IconBase + appId + "/" + icon : "");
-+                        w.WriteString("icongray", gray.Length > 0 ? IconBase + appId + "/" + gray : "");
-+                        w.WriteEndObject();
-+                    }
-+                    w.WriteEndArray();
-+                    w.WriteEndObject();
-+                    w.WriteEndObject();
-+                    w.WriteEndObject();
-+                }
-+                return Encoding.UTF8.GetString(stream.ToArray());
-+            }
-+            catch
-+            {
-+                return null;   // offline, blocked or an unexpected answer: the caller falls back
-+            }
-+        }
-+
-+        static string Str(JsonElement element, string property, string fallback = "")
-+        {
-+            return element.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.String
-+                ? value.GetString() ?? fallback
-+                : fallback;
-+        }
-+    }
-+}
 diff --git a/UiKit.cs b/UiKit.cs
-index 7270361..776634a 100644
+index 776634a..0a5bc4f 100644
 --- a/UiKit.cs
 +++ b/UiKit.cs
-@@ -948,6 +948,112 @@ namespace AchievementTracker
+@@ -948,6 +948,92 @@ namespace AchievementTracker
          }
      }
  
-+    /// <summary>
-+    /// The banner on top of the Library: overall completion ring, achievement count,
-+    /// small stat chips and one overall progress bar.
-+    /// </summary>
-+    public class LibraryHero : Control
++    /// <summary>A vertical list of categories (used on the Settings page): one is selected, the rest highlight on hover.</summary>
++    public class SettingsNav : Control
 +    {
-+        private int unlocked, total, games, perfect, averagePercent, playSeconds;
-+        private readonly Font bigFont = Theme.HeadFont(15f);
-+        private readonly Font ringFont = Theme.HeadFont(12f);
++        private const int RowHeight = 46;
++        private string[] items = new string[0];
++        private int selected;
++        private int hover = -1;
 +
-+        public LibraryHero()
++        public event EventHandler? SelectedChanged;
++        public Color Backdrop { get; set; } = Theme.Base;
++
++        public SettingsNav()
 +        {
 +            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-+            Height = 92;
++            Cursor = Cursors.Hand;
 +        }
 +
-+        public void SetStats(int unlocked, int total, int games, int perfect, int averagePercent, int playSeconds)
++        public string[] Items
 +        {
-+            this.unlocked = unlocked;
-+            this.total = total;
-+            this.games = games;
-+            this.perfect = perfect;
-+            this.averagePercent = averagePercent;
-+            this.playSeconds = playSeconds;
-+            Invalidate();
++            get => items;
++            set { items = value ?? new string[0]; Invalidate(); }
 +        }
 +
-+        protected override void Dispose(bool disposing)
++        public int SelectedIndex
 +        {
-+            if (disposing) { bigFont.Dispose(); ringFont.Dispose(); }
-+            base.Dispose(disposing);
-+        }
-+
-+        private static int DrawChip(Graphics g, string text, int x, int y)
-+        {
-+            Size size = TextRenderer.MeasureText(text, Theme.Small);
-+            Rectangle chip = new Rectangle(x, y, size.Width + 20, 24);
-+            using (GraphicsPath path = Theme.RoundedRect(chip, 12f))
-+            using (SolidBrush fill = new SolidBrush(Theme.Blend(Theme.Surface, Theme.Base, 0.5f)))
-+            using (Pen border = new Pen(Theme.Border))
++            get => selected;
++            set
 +            {
-+                g.FillPath(fill, path);
-+                g.DrawPath(border, path);
++                if (value < 0 || value >= items.Length || value == selected) return;
++                selected = value;
++                Invalidate();
++                SelectedChanged?.Invoke(this, EventArgs.Empty);
 +            }
-+            Theme.DrawText(g, text, Theme.Small, Theme.TextDim, chip, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-+            return chip.Right + 8;
++        }
++
++        protected override void OnMouseMove(MouseEventArgs e)
++        {
++            base.OnMouseMove(e);
++            int index = e.Y / RowHeight;
++            int next = index >= 0 && index < items.Length ? index : -1;
++            if (next != hover) { hover = next; Invalidate(); }
++        }
++
++        protected override void OnMouseLeave(EventArgs e)
++        {
++            base.OnMouseLeave(e);
++            if (hover != -1) { hover = -1; Invalidate(); }
++        }
++
++        protected override void OnMouseClick(MouseEventArgs e)
++        {
++            base.OnMouseClick(e);
++            int index = e.Y / RowHeight;
++            if (index >= 0 && index < items.Length) SelectedIndex = index;
 +        }
 +
 +        protected override void OnPaint(PaintEventArgs e)
 +        {
 +            Graphics g = e.Graphics;
-+            g.Clear(Theme.Surface);
++            g.Clear(Backdrop);
 +            Theme.Smooth(g);
 +
-+            Rectangle card = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
-+            using (GraphicsPath path = Theme.RoundedRect(card, 14f))
++            for (int i = 0; i < items.Length; i++)
 +            {
-+                using (LinearGradientBrush bg = new LinearGradientBrush(card, Theme.Raised, Theme.Blend(Theme.Raised, Theme.Accent, 0.05f), 0f))
-+                    g.FillPath(bg, path);
-+                using (Pen border = new Pen(Theme.Blend(Theme.Border, Theme.Accent, 0.20f)))
-+                    g.DrawPath(border, path);
-+            }
++                Rectangle row = new Rectangle(0, i * RowHeight, Math.Max(2, Width - 1), RowHeight - 6);
++                bool isSelected = i == selected;
 +
-+            float fraction = total > 0 ? Math.Min(1f, (float)unlocked / total) : 0f;
-+            bool allDone = total > 0 && unlocked >= total;
-+            Color ringColor = allDone ? Theme.Good : Theme.Accent;
-+
-+            RectangleF ring = new RectangleF(20f, 16f, 60f, 60f);
-+            using (Pen track = new Pen(Theme.Border, 7f))
-+                g.DrawEllipse(track, ring);
-+            if (fraction > 0f)
-+            {
-+                using (Pen arc = new Pen(ringColor, 7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-+                    g.DrawArc(arc, ring, -90f, Math.Min(359.9f, 360f * fraction));
-+            }
-+            TextRenderer.DrawText(g, (int)Math.Round(fraction * 100) + "%", ringFont,
-+                Rectangle.Round(new RectangleF(ring.X - 4f, ring.Y, ring.Width + 8f, ring.Height)), Theme.Text,
-+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-+
-+            int left = 104;
-+            string headline = total > 0 ? unlocked.ToString("N0") + " of " + total.ToString("N0") + " achievements" : "No achievement data yet";
-+            Theme.DrawText(g, headline, bigFont, Theme.Text, new Rectangle(left, 12, Math.Max(10, Width - left - 16), 28));
-+
-+            int x = left;
-+            x = DrawChip(g, games + (games == 1 ? " game" : " games"), x, 42);
-+            if (total > 0)
-+            {
-+                x = DrawChip(g, perfect + " complete", x, 42);
-+                x = DrawChip(g, averagePercent + "% average", x, 42);
-+            }
-+            if (playSeconds >= 60) DrawChip(g, SessionTracker.FormatPlayTime(playSeconds) + " played", x, 42);
-+
-+            RectangleF track2 = new RectangleF(left, Height - 18, Math.Max(10, Width - left - 20), 5);
-+            using (GraphicsPath trackPath = Theme.RoundedRect(track2, 2.5f))
-+            using (SolidBrush trackBrush = new SolidBrush(Theme.Border))
-+                g.FillPath(trackBrush, trackPath);
-+            if (fraction > 0f)
-+            {
-+                RectangleF fill = new RectangleF(track2.X, track2.Y, Math.Max(5f, track2.Width * fraction), track2.Height);
-+                using (GraphicsPath fillPath = Theme.RoundedRect(fill, 2.5f))
-+                using (SolidBrush fillBrush = new SolidBrush(ringColor))
-+                    g.FillPath(fillBrush, fillPath);
-+            }
-+        }
-+    }
-+
-     /// <summary>Static avatar tile (first letter of a game on a coloured square).</summary>
-     public class AvatarBox : Control
-     {
-diff --git a/UpdateChecker.cs b/UpdateChecker.cs
-new file mode 100644
-index 0000000..760bf23
---- /dev/null
-+++ b/UpdateChecker.cs
-@@ -0,0 +1,91 @@
-+using System;
-+using System.Net.Http;
-+using System.Reflection;
-+using System.Text.Json;
-+using System.Threading.Tasks;
-+
-+namespace AchievementTracker
-+{
-+    public class UpdateResult
-+    {
-+        public bool Ok { get; set; }                    // false: GitHub could not be reached or answered oddly
-+        public bool UpdateAvailable { get; set; }
-+        public string LatestVersion { get; set; } = "";
-+        public string Url { get; set; } = "";
-+    }
-+
-+    /// <summary>
-+    /// Asks GitHub for the newest release of this project and compares it with the running version.
-+    /// Nothing is downloaded or installed: the app only tells you and opens the release page.
-+    /// </summary>
-+    public static class UpdateChecker
-+    {
-+        public const string ReleasesPage = "https://github.com/TAHIR-MIYA/AchievementTracker/releases/latest";
-+        private const string Api = "https://api.github.com/repos/TAHIR-MIYA/AchievementTracker/releases/latest";
-+        private const string AllowedUrlStart = "https://github.com/TAHIR-MIYA/AchievementTracker/";
-+
-+        private static readonly HttpClient Http = CreateClient();
-+
-+        private static HttpClient CreateClient()
-+        {
-+            HttpClient client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-+            client.DefaultRequestHeaders.UserAgent.ParseAdd("AchievementTracker-UpdateCheck");   // GitHub requires a user agent
-+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-+            return client;
-+        }
-+
-+        public static Version Current
-+        {
-+            get
-+            {
-+                Version? v = Assembly.GetExecutingAssembly().GetName().Version;
-+                return v == null ? new Version(1, 0, 0) : new Version(v.Major, v.Minor, Math.Max(0, v.Build));
-+            }
-+        }
-+
-+        public static string CurrentText => Current.ToString(3);
-+
-+        public static async Task<UpdateResult> CheckAsync()
-+        {
-+            try
-+            {
-+                using HttpResponseMessage response = await Http.GetAsync(Api);
-+                if (!response.IsSuccessStatusCode) return new UpdateResult();
-+
-+                using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-+                string tag = doc.RootElement.TryGetProperty("tag_name", out JsonElement t) ? t.GetString() ?? "" : "";
-+                string url = doc.RootElement.TryGetProperty("html_url", out JsonElement u) ? u.GetString() ?? "" : "";
-+
-+                if (!TryParseVersion(tag, out Version latest)) return new UpdateResult();
-+                if (!url.StartsWith(AllowedUrlStart, StringComparison.OrdinalIgnoreCase)) url = ReleasesPage;
-+
-+                return new UpdateResult
++                if (isSelected || i == hover)
 +                {
-+                    Ok = true,
-+                    UpdateAvailable = latest > Current,
-+                    LatestVersion = latest.ToString(3),
-+                    Url = url
-+                };
-+            }
-+            catch
-+            {
-+                return new UpdateResult();   // offline, rate limited or an unexpected answer
-+            }
-+        }
++                    using (GraphicsPath path = Theme.RoundedRect(row, 10f))
++                    using (SolidBrush fill = new SolidBrush(isSelected ? Theme.Raised : Theme.Blend(Theme.Base, Theme.Surface, 0.7f)))
++                        g.FillPath(fill, path);
++                }
++                if (isSelected)
++                {
++                    using (GraphicsPath bar = Theme.RoundedRect(new Rectangle(row.X + 6, row.Y + 10, 3, row.Height - 20), 1.5f))
++                    using (SolidBrush barBrush = new SolidBrush(Theme.Accent))
++                        g.FillPath(barBrush, bar);
++                }
 +
-+        // "v1.7.0", "1.7.0" and "v1.7.0-beta" all read as 1.7.0
-+        private static bool TryParseVersion(string tag, out Version version)
-+        {
-+            string text = tag.Trim().TrimStart('v', 'V');
-+            int dash = text.IndexOfAny(new[] { '-', '+', ' ' });
-+            if (dash >= 0) text = text.Substring(0, dash);
-+            if (Version.TryParse(text, out Version? parsed) && parsed != null)
-+            {
-+                version = new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build));
-+                return true;
++                Rectangle textBounds = new Rectangle(row.X + 22, row.Y, Math.Max(10, row.Width - 30), row.Height);
++                Theme.DrawText(g, items[i], Theme.Body, isSelected ? Theme.Text : Theme.TextDim, textBounds, TextFormatFlags.Left);
 +            }
-+            version = new Version(0, 0, 0);
-+            return false;
 +        }
 +    }
-+}
-diff --git a/tracked_games.json b/tracked_games.json
-index 1e17d48..658330a 100644
---- a/tracked_games.json
-+++ b/tracked_games.json
-@@ -13,7 +13,7 @@
-   },
-   {
-     "Name": "sekiro",
--    "AppId": "12698591"
-+    "AppId": "814380"
-   },
-   {
-     "Name": "eldenring",
++
+     /// <summary>
+     /// The banner on top of the Library: overall completion ring, achievement count,
+     /// small stat chips and one overall progress bar.

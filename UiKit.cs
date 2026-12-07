@@ -948,6 +948,92 @@ namespace AchievementTracker
         }
     }
 
+    /// <summary>A vertical list of categories (used on the Settings page): one is selected, the rest highlight on hover.</summary>
+    public class SettingsNav : Control
+    {
+        private const int RowHeight = 46;
+        private string[] items = new string[0];
+        private int selected;
+        private int hover = -1;
+
+        public event EventHandler? SelectedChanged;
+        public Color Backdrop { get; set; } = Theme.Base;
+
+        public SettingsNav()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+        }
+
+        public string[] Items
+        {
+            get => items;
+            set { items = value ?? new string[0]; Invalidate(); }
+        }
+
+        public int SelectedIndex
+        {
+            get => selected;
+            set
+            {
+                if (value < 0 || value >= items.Length || value == selected) return;
+                selected = value;
+                Invalidate();
+                SelectedChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int index = e.Y / RowHeight;
+            int next = index >= 0 && index < items.Length ? index : -1;
+            if (next != hover) { hover = next; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover != -1) { hover = -1; Invalidate(); }
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            int index = e.Y / RowHeight;
+            if (index >= 0 && index < items.Length) SelectedIndex = index;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Backdrop);
+            Theme.Smooth(g);
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                Rectangle row = new Rectangle(0, i * RowHeight, Math.Max(2, Width - 1), RowHeight - 6);
+                bool isSelected = i == selected;
+
+                if (isSelected || i == hover)
+                {
+                    using (GraphicsPath path = Theme.RoundedRect(row, 10f))
+                    using (SolidBrush fill = new SolidBrush(isSelected ? Theme.Raised : Theme.Blend(Theme.Base, Theme.Surface, 0.7f)))
+                        g.FillPath(fill, path);
+                }
+                if (isSelected)
+                {
+                    using (GraphicsPath bar = Theme.RoundedRect(new Rectangle(row.X + 6, row.Y + 10, 3, row.Height - 20), 1.5f))
+                    using (SolidBrush barBrush = new SolidBrush(Theme.Accent))
+                        g.FillPath(barBrush, bar);
+                }
+
+                Rectangle textBounds = new Rectangle(row.X + 22, row.Y, Math.Max(10, row.Width - 30), row.Height);
+                Theme.DrawText(g, items[i], Theme.Body, isSelected ? Theme.Text : Theme.TextDim, textBounds, TextFormatFlags.Left);
+            }
+        }
+    }
+
     /// <summary>
     /// The banner on top of the Library: overall completion ring, achievement count,
     /// small stat chips and one overall progress bar.

@@ -1676,35 +1676,61 @@ namespace AchievementTracker
 
         // ------------------------------------------------------------------ settings page
 
+        // Settings are split into sections (like the category list in Achievement Watcher Next):
+        // a list on the left and only the chosen section on the right.
+        private int settingsSection;
+
         private Panel BuildSettingsPage()
         {
             Panel page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
-            Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
 
-            TableLayoutPanel layout = NewTable(3, 1);
-            layout.Dock = DockStyle.Top;
-            layout.Height = 772;
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            string[] names = { "Popups", "OBS recording", "General", "Steam", "Updates and support" };
+            Panel[] sections = new Panel[names.Length];
 
-            TableLayoutPanel right = NewTable(1, 5);
-            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            right.Controls.Add(BuildApiCard(), 0, 0);
-            right.Controls.Add(BuildGeneralCard(), 0, 2);
-            right.Controls.Add(BuildObsStepsCard(), 0, 4);
+            Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
+            sections[0] = BuildSettingsSection(content, (BuildPopupsCard(), 760));
+            sections[1] = BuildSettingsSection(content, (BuildObsStepsCard(), 270));
+            sections[2] = BuildSettingsSection(content, (BuildGeneralCard(), 244));
+            sections[3] = BuildSettingsSection(content, (BuildApiCard(), 140));
+            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 152));
 
-            layout.Controls.Add(BuildPopupsCard(), 0, 0);
-            layout.Controls.Add(right, 2, 0);
-            scroll.Controls.Add(layout);
-            page.Controls.Add(scroll);
+            SettingsNav nav = new SettingsNav { Dock = DockStyle.Left, Width = 236, Items = names };
+            Panel gap = new Panel { Dock = DockStyle.Left, Width = 16, BackColor = Theme.Base };
+
+            if (settingsSection < 0 || settingsSection >= names.Length) settingsSection = 0;
+            for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
+            nav.SelectedChanged += (s, e) =>
+            {
+                settingsSection = nav.SelectedIndex;
+                for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
+            };
+            nav.SelectedIndex = settingsSection;
+
+            // Dock order: the control added first is docked last
+            page.Controls.Add(content);
+            page.Controls.Add(gap);
+            page.Controls.Add(nav);
             return page;
+        }
+
+        // One section: its cards stacked from the top, no wider than 860 pixels so rows stay readable on big windows.
+        private Panel BuildSettingsSection(Panel host, params (CardPanel Card, int Height)[] cards)
+        {
+            Panel section = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
+            for (int i = cards.Length - 1; i >= 0; i--)
+            {
+                cards[i].Card.Dock = DockStyle.Top;
+                cards[i].Card.Height = cards[i].Height;
+                section.Controls.Add(cards[i].Card);
+                if (i > 0) section.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 16, BackColor = Theme.Base });
+            }
+            section.Resize += (s, e) =>
+            {
+                int extra = Math.Max(0, section.ClientSize.Width - 860);
+                section.Padding = new Padding(0, 0, extra, 0);
+            };
+            host.Controls.Add(section);
+            return section;
         }
 
         private CardPanel BuildPopupsCard()
@@ -1975,6 +2001,43 @@ namespace AchievementTracker
                 AppSettings.Save();
             };
 
+            card.Controls.Add(title);
+            card.Controls.Add(startLabel);
+            card.Controls.Add(startHint);
+            card.Controls.Add(startupToggle);
+            card.Controls.Add(milestoneLabel);
+            card.Controls.Add(milestoneHint);
+            card.Controls.Add(milestoneToggle);
+            card.Controls.Add(recapLabel);
+            card.Controls.Add(recapHint);
+            card.Controls.Add(recapToggle);
+            card.Controls.Add(closeBackupLabel);
+            card.Controls.Add(closeBackupHint);
+            card.Controls.Add(closeBackupToggle);
+            card.Resize += (s, e) =>
+            {
+                title.Location = new Point(20, 16);
+                startLabel.Location = new Point(20, 44);
+                startHint.Location = new Point(20, 64);
+                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
+                milestoneLabel.Location = new Point(20, 92);
+                milestoneHint.Location = new Point(20, 112);
+                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
+                recapLabel.Location = new Point(20, 140);
+                recapHint.Location = new Point(20, 160);
+                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
+                closeBackupLabel.Location = new Point(20, 188);
+                closeBackupHint.Location = new Point(20, 208);
+                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
+            };
+            return card;
+        }
+
+        private CardPanel BuildUpdatesCard()
+        {
+            CardPanel card = NewCard();
+            Label title = MakeLabel("Updates and support", Theme.Heading, Theme.Text, Theme.Surface);
+
             Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
             Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
             ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
@@ -2017,18 +2080,6 @@ namespace AchievementTracker
             };
 
             card.Controls.Add(title);
-            card.Controls.Add(startLabel);
-            card.Controls.Add(startHint);
-            card.Controls.Add(startupToggle);
-            card.Controls.Add(milestoneLabel);
-            card.Controls.Add(milestoneHint);
-            card.Controls.Add(milestoneToggle);
-            card.Controls.Add(recapLabel);
-            card.Controls.Add(recapHint);
-            card.Controls.Add(recapToggle);
-            card.Controls.Add(closeBackupLabel);
-            card.Controls.Add(closeBackupHint);
-            card.Controls.Add(closeBackupToggle);
             card.Controls.Add(updateLabel);
             card.Controls.Add(updateHint);
             card.Controls.Add(updateToggle);
@@ -2037,23 +2088,11 @@ namespace AchievementTracker
             card.Resize += (s, e) =>
             {
                 title.Location = new Point(20, 16);
-                startLabel.Location = new Point(20, 44);
-                startHint.Location = new Point(20, 64);
-                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
-                milestoneLabel.Location = new Point(20, 92);
-                milestoneHint.Location = new Point(20, 112);
-                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
-                recapLabel.Location = new Point(20, 140);
-                recapHint.Location = new Point(20, 160);
-                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
-                closeBackupLabel.Location = new Point(20, 188);
-                closeBackupHint.Location = new Point(20, 208);
-                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
-                updateLabel.Location = new Point(20, 236);
-                updateHint.Location = new Point(20, 256);
-                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
-                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
-                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
+                updateLabel.Location = new Point(20, 44);
+                updateHint.Location = new Point(20, 64);
+                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 46);
+                diagnosticsButton.SetBounds(20, 100, Math.Min(190, card.Width - 40), 34);
+                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 100, 120, 34);
             };
             return card;
         }
