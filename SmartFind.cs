@@ -22,8 +22,11 @@ namespace AchievementTracker
             HashSet<string> tracked = new HashSet<string>(trackedAppIds);
             Dictionary<string, FoundGame> found = new Dictionary<string, FoundGame>();
 
-            foreach (var source in EmulatorSources.PublicIniRoots)
-                ScanRoot(Path.Combine(EmulatorSources.PublicDir, "Documents", source.Sub), source.Label, tracked, found);
+            foreach (var source in EmulatorSources.IniRoots())
+                ScanRoot(source.Root, source.Label, tracked, found);
+
+            foreach (var source in EmulatorSources.EmpressRoots())
+                ScanRoot(source.Root, source.Label, tracked, found);
 
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             ScanRoot(Path.Combine(appData, "Goldberg SteamEmu Saves"), "Goldberg", tracked, found);

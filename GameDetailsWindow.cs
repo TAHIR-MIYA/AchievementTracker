@@ -302,8 +302,6 @@ namespace AchievementTracker
         private void ScanLocalEmulatorSaves()
         {
             string appId = game.AppId;
-            string publicDocs = Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
-
             // 1. GOLDBERG (standard location)
             string goldbergPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId, "achievements.json");
             ScanGoldbergFile(goldbergPath);
@@ -312,13 +310,12 @@ namespace AchievementTracker
             foreach (var folder in Program.GetGseAchievementFolders())
                 ScanGoldbergFile(Path.Combine(folder.Dir, "achievements.json"), onlyKnownAchievements: true);
 
-            // 2. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix (one shared list)
-            foreach (var source in EmulatorSources.PublicIniRoots)
+            // 2. INI-based emulator achievement files.
+            foreach (var source in EmulatorSources.IniDirs(appId))
             {
-                string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
-                if (Directory.Exists(emuDir))
+                if (Directory.Exists(source.Dir))
                 {
-                    foreach (string file in Directory.GetFiles(emuDir, "*", SearchOption.AllDirectories))
+                    foreach (string file in Directory.GetFiles(source.Dir, "*", SearchOption.AllDirectories))
                     {
                         string lowerFile = file.ToLower();
                         if (lowerFile.Contains("achievement") || lowerFile.Contains("stats"))
@@ -335,6 +332,12 @@ namespace AchievementTracker
                             catch { }
                         }
                     }
+                }
+
+                foreach (var empress in EmulatorSources.EmpressDirs(appId))
+                {
+                    foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
+                        ScanGoldbergFile(file);
                 }
             }
         }

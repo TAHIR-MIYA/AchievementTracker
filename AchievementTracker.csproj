@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>app_icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.7.1</Version>
   </PropertyGroup>
 
   <!-- Assets and mutable data stay available beside the app during development, but not in release publishing. -->

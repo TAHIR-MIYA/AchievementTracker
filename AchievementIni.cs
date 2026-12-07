@@ -55,6 +55,8 @@ namespace AchievementTracker
             Dictionary<string, DateTime> times = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, double> currentProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, double> maximumProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> rldState = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> rldTime = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             string section = "";
             string? line;
@@ -74,6 +76,12 @@ namespace AchievementTracker
 
                 string key = line.Substring(0, eq).Trim();
                 string rawValue = line.Substring(eq + 1).Trim();
+
+                if (IsHexBlob(rawValue))
+                {
+                    if (key.Equals("state", StringComparison.OrdinalIgnoreCase)) { rldState[section] = rawValue; continue; }
+                    if (key.Equals("time", StringComparison.OrdinalIgnoreCase)) { rldTime[section] = rawValue; continue; }
+                }
 
                 if (key.Equals("unlocktime", StringComparison.OrdinalIgnoreCase))
                 {
@@ -112,6 +120,22 @@ namespace AchievementTracker
                 }
             }
 
+            foreach (string name in rldState.Keys.Union(rldTime.Keys, StringComparer.OrdinalIgnoreCase))
+            {
+                if (name.Equals("SteamAchievements", StringComparison.OrdinalIgnoreCase)) continue;
+                bool hasState = rldState.TryGetValue(name, out string? stateHex);
+                bool hasTime = rldTime.TryGetValue(name, out string? timeHex);
+                if (!hasState && !(hasTime && timeHex!.Any(char.IsLetter))) continue;
+
+                uint timeValue = hasTime ? DecodeHexBlob(timeHex!) : 0;
+                bool unlocked = hasState ? DecodeHexBlob(stateHex!) != 0 : timeValue != 0;
+                if (!result.TryGetValue(name, out AchievementState? rldEntry))
+                    result[name] = rldEntry = new AchievementState();
+                rldEntry.Unlocked = unlocked;
+                if (unlocked && timeValue != 0)
+                    times[name] = DateTimeOffset.FromUnixTimeSeconds(timeValue).LocalDateTime;
+            }
+
             // UnlockTime can come after Achieved in the block, so attach the times at the end.
             foreach (KeyValuePair<string, DateTime> entry in times)
             {
@@ -128,6 +152,24 @@ namespace AchievementTracker
                 if (currentProgress.TryGetValue(progressSection, out double current)) state.CurrentProgress = current;
                 if (maximumProgress.TryGetValue(progressSection, out double maximum)) state.MaximumProgress = maximum;
             }
+            return result;
+        }
+
+        private static bool IsHexBlob(string value)
+        {
+            if (value.Length != 8) return false;
+            foreach (char c in value)
+            {
+                if (!Uri.IsHexDigit(c)) return false;
+            }
+            return true;
+        }
+
+        private static uint DecodeHexBlob(string value)
+        {
+            uint result = 0;
+            for (int i = 0; i < 4; i++)
+                result |= (uint)Convert.ToByte(value.Substring(i * 2, 2), 16) << (8 * i);
             return result;
         }
 

@@ -10,14 +10,104 @@ index 4c16a0c..8b6206c 100644
 +# Build and release output (publish installers through GitHub Releases instead)
 +Release/
 +InstallerOutput/
+diff --git a/AchievementIni.cs b/AchievementIni.cs
+index d2b6ef8..157c23e 100644
+--- a/AchievementIni.cs
++++ b/AchievementIni.cs
+@@ -56,6 +56,10 @@ namespace AchievementTracker
+             Dictionary<string, double> currentProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+             Dictionary<string, double> maximumProgress = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+ 
++            // RLD!: State and Time are written as 8 hex digits, a little-endian 32-bit number ("01000000" = 1).
++            Dictionary<string, string> rldState = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
++            Dictionary<string, string> rldTime = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
++
+             string section = "";
+             string? line;
+             while ((line = sr.ReadLine()) != null)
+@@ -75,6 +79,12 @@ namespace AchievementTracker
+                 string key = line.Substring(0, eq).Trim();
+                 string rawValue = line.Substring(eq + 1).Trim();
+ 
++                if (IsHexBlob(rawValue))
++                {
++                    if (key.Equals("state", StringComparison.OrdinalIgnoreCase)) { rldState[section] = rawValue; continue; }
++                    if (key.Equals("time", StringComparison.OrdinalIgnoreCase)) { rldTime[section] = rawValue; continue; }
++                }
++
+                 if (key.Equals("unlocktime", StringComparison.OrdinalIgnoreCase))
+                 {
+                     DateTime? time = ParseUnixTime(rawValue);
+@@ -112,6 +122,22 @@ namespace AchievementTracker
+                 }
+             }
+ 
++            // RLD! blocks: unlocked when State is not 0, or (older builds without State) when Time is not 0.
++            foreach (string name in rldState.Keys.Union(rldTime.Keys, StringComparer.OrdinalIgnoreCase))
++            {
++                if (name.Equals("SteamAchievements", StringComparison.OrdinalIgnoreCase)) continue;
++                bool hasState = rldState.TryGetValue(name, out string? stateHex);
++                bool hasTime = rldTime.TryGetValue(name, out string? timeHex);
++                if (!hasState && !(hasTime && timeHex!.Any(char.IsLetter))) continue;   // digits-only Time alone is ambiguous
++
++                uint timeValue = hasTime ? DecodeHexBlob(timeHex!) : 0;
++                bool unlocked = hasState ? DecodeHexBlob(stateHex!) != 0 : timeValue != 0;
++                if (!result.TryGetValue(name, out AchievementState? rldEntry))
++                    result[name] = rldEntry = new AchievementState();
++                rldEntry.Unlocked = unlocked;
++                if (unlocked && timeValue != 0) times[name] = DateTimeOffset.FromUnixTimeSeconds(timeValue).LocalDateTime;
++            }
++
+             // UnlockTime can come after Achieved in the block, so attach the times at the end.
+             foreach (KeyValuePair<string, DateTime> entry in times)
+             {
+@@ -131,6 +157,24 @@ namespace AchievementTracker
+             return result;
+         }
+ 
++        private static bool IsHexBlob(string value)
++        {
++            if (value.Length != 8) return false;
++            foreach (char c in value)
++            {
++                if (!Uri.IsHexDigit(c)) return false;
++            }
++            return true;
++        }
++
++        private static uint DecodeHexBlob(string value)
++        {
++            uint result = 0;
++            for (int i = 0; i < 4; i++)
++                result |= (uint)Convert.ToByte(value.Substring(i * 2, 2), 16) << (8 * i);
++            return result;
++        }
++
+         private static bool? ParseBool(string value)
+         {
+             if (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+diff --git a/AchievementTracker.csproj b/AchievementTracker.csproj
+index 52e0b00..f5c3e85 100644
+--- a/AchievementTracker.csproj
++++ b/AchievementTracker.csproj
+@@ -8,6 +8,7 @@
+     <Nullable>enable</Nullable>
+     <ApplicationIcon>app_icon.ico</ApplicationIcon>
+     <ApplicationManifest>app.manifest</ApplicationManifest>
++    <Version>1.7.0</Version>
+   </PropertyGroup>
+ 
+   <!-- Files the app needs next to the .exe (also copied by "dotnet publish") -->
 diff --git a/AppSettings.cs b/AppSettings.cs
-index 3bdc814..86f3d69 100644
+index 3bdc814..ad60138 100644
 --- a/AppSettings.cs
 +++ b/AppSettings.cs
-@@ -24,6 +24,8 @@ namespace AchievementTracker
+@@ -24,6 +24,10 @@ namespace AchievementTracker
          public bool ScreenshotOnUnlock { get; set; } = false;   // save a screenshot of the game when something unlocks
          public string BackupFolder { get; set; } = "";           // where backup zips go (can be inside Google Drive, OneDrive...)
          public bool AutoBackup { get; set; } = false;
++        public bool AutoUpdateCheck { get; set; } = true;        // look for a newer release at startup (at most once a day)
++        public DateTime LastUpdateCheckUtc { get; set; } = DateTime.MinValue;
 +        public bool SessionRecap { get; set; } = true;           // recap popup (play time, unlocks) when a game closes
 +        public bool BackupWhenGameCloses { get; set; } = true;   // with automatic backup on: also back up when a game closes
          public bool IncludeGameSaves { get; set; } = true;       // also back up the games' own save files
@@ -25,37 +115,104 @@ index 3bdc814..86f3d69 100644
  
 diff --git a/EmulatorSources.cs b/EmulatorSources.cs
 new file mode 100644
-index 0000000..1485f34
+index 0000000..79e1432
 --- /dev/null
 +++ b/EmulatorSources.cs
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,92 @@
 +using System;
++using System.Collections.Generic;
++using System.IO;
 +
 +namespace AchievementTracker
 +{
 +    /// <summary>
 +    /// One place that lists the emulator folders the tracker reads.
-+    /// To support another INI-style emulator, add one row to PublicIniRoots.
++    /// To support another emulator, add one row here.
++    /// CreateMissing: true  = the tracker creates the game's folder so it can watch it before the game first runs;
++    ///                false = only watched when the emulator's own folder already exists (less clutter on PCs that never used it).
 +    /// </summary>
 +    public static class EmulatorSources
 +    {
-+        // Folders below %PUBLIC%\Documents that hold one sub-folder per App ID with achievements.ini / stats.ini.
-+        public static readonly (string Label, string Sub)[] PublicIniRoots =
++        // Folders below %PUBLIC%\Documents with one sub-folder per App ID holding INI achievement files.
++        public static readonly (string Label, string Sub, bool CreateMissing)[] PublicIniRoots =
 +        {
-+            ("CODEX", @"Steam\CODEX"),
-+            ("RUNE", @"Steam\RUNE"),
-+            ("CPY", @"Steam\CPY"),       // CPY releases use the CODEX emulator and keep the same format
-+            ("FLT", @"Steam\FLT"),
-+            ("TENOKE", @"Steam\TENOKE"),
-+            ("OnlineFix", "OnlineFix")
++            ("CODEX", @"Steam\CODEX", true),
++            ("RUNE", @"Steam\RUNE", true),
++            ("CPY", @"Steam\CPY", true),       // CPY releases use the CODEX emulator and keep the same format
++            ("FLT", @"Steam\FLT", true),
++            ("TENOKE", @"Steam\TENOKE", true),
++            ("OnlineFix", "OnlineFix", true),
++            ("RLD!", @"Steam\RLD!", false)     // INI files whose values are hex-encoded (see AchievementIni)
 +        };
 +
++        // Same idea below %APPDATA%.
++        public static readonly (string Label, string Sub, bool CreateMissing)[] AppDataIniRoots =
++        {
++            ("RLD!", @"Steam\RLD!", false)
++        };
++
++        // Goldberg-style achievements.json folders for EMPRESS releases: <root>\<appid>[\remote\<appid>] (any depth).
++        // Public Documents, AppData and the flat AppData\EMPRESS\remote\<appid> shape.
 +        public static string PublicDir =>
 +            Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
++
++        public static string AppDataDir =>
++            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
++
++        /// <summary>Every INI emulator root on this PC (not tied to a game).</summary>
++        public static List<(string Label, string Root, bool CreateMissing)> IniRoots()
++        {
++            List<(string, string, bool)> roots = new List<(string, string, bool)>();
++            foreach (var s in PublicIniRoots) roots.Add((s.Label, Path.Combine(PublicDir, "Documents", s.Sub), s.CreateMissing));
++            foreach (var s in AppDataIniRoots) roots.Add((s.Label, Path.Combine(AppDataDir, s.Sub), s.CreateMissing));
++            return roots;
++        }
++
++        /// <summary>The INI emulator folders for one game.</summary>
++        public static List<(string Label, string Dir, bool CreateMissing)> IniDirs(string appId)
++        {
++            List<(string, string, bool)> dirs = new List<(string, string, bool)>();
++            foreach (var root in IniRoots()) dirs.Add((root.Label, Path.Combine(root.Root, appId), root.CreateMissing));
++            return dirs;
++        }
++
++        /// <summary>Every EMPRESS root on this PC (not tied to a game).</summary>
++        public static List<(string Label, string Root)> EmpressRoots()
++        {
++            return new List<(string, string)>
++            {
++                ("EMPRESS", Path.Combine(PublicDir, "Documents", "EMPRESS")),
++                ("EMPRESS", Path.Combine(AppDataDir, "EMPRESS")),
++                ("EMPRESS", Path.Combine(AppDataDir, "EMPRESS", "remote"))
++            };
++        }
++
++        /// <summary>The EMPRESS folders for one game.</summary>
++        public static List<(string Label, string Dir)> EmpressDirs(string appId)
++        {
++            List<(string, string)> dirs = new List<(string, string)>();
++            foreach (var root in EmpressRoots()) dirs.Add((root.Label, Path.Combine(root.Root, appId)));
++            return dirs;
++        }
++
++        /// <summary>Files with this exact name (case-insensitive) at any depth below a folder.</summary>
++        public static List<string> FindFilesNamed(string directory, string fileName)
++        {
++            List<string> found = new List<string>();
++            try
++            {
++                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
++                {
++                    if (string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase)) found.Add(file);
++                }
++            }
++            catch { }
++            return found;
++        }
 +    }
 +}
 diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
-index b0b5e20..df41973 100644
+index b0b5e20..1235019 100644
 --- a/GameDetailsWindow.cs
 +++ b/GameDetailsWindow.cs
 @@ -296,13 +296,7 @@ namespace AchievementTracker
@@ -73,22 +230,30 @@ index b0b5e20..df41973 100644
          }
  
          private void ScanLocalEmulatorSaves()
-@@ -318,11 +312,10 @@ namespace AchievementTracker
+@@ -318,11 +312,18 @@ namespace AchievementTracker
              foreach (var folder in Program.GetGseAchievementFolders())
                  ScanGoldbergFile(Path.Combine(folder.Dir, "achievements.json"), onlyKnownAchievements: true);
  
 -            // 2. CODEX, RUNE, FLT, TENOKE, OnlineFix
 -            string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
 -            foreach (string emu in emuFolders)
-+            // 2. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix (one shared list)
-+            foreach (var source in EmulatorSources.PublicIniRoots)
++            // 2. EMPRESS (Goldberg-style achievements.json, any depth)
++            foreach (var empress in EmulatorSources.EmpressDirs(appId))
              {
 -                string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
-+                string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
++                if (!Directory.Exists(empress.Dir)) continue;
++                foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
++                    ScanGoldbergFile(file);
++            }
++
++            // 3. CODEX, RUNE, CPY, FLT, TENOKE, OnlineFix, RLD! (one shared list)
++            foreach (var source in EmulatorSources.IniDirs(appId))
++            {
++                string emuDir = source.Dir;
                  if (Directory.Exists(emuDir))
                  {
                      foreach (string file in Directory.GetFiles(emuDir, "*", SearchOption.AllDirectories))
-@@ -380,17 +373,21 @@ namespace AchievementTracker
+@@ -380,17 +381,21 @@ namespace AchievementTracker
          {
              try
              {
@@ -116,7 +281,7 @@ index b0b5e20..df41973 100644
  
                  if (!(doc.RootElement.TryGetProperty("game", out JsonElement gameElement) &&
 diff --git a/MainWindow.cs b/MainWindow.cs
-index 9f0f68b..6a6fba2 100644
+index 9f0f68b..9f4102c 100644
 --- a/MainWindow.cs
 +++ b/MainWindow.cs
 @@ -110,6 +110,7 @@ namespace AchievementTracker
@@ -345,7 +510,7 @@ index 9f0f68b..6a6fba2 100644
              TableLayoutPanel layout = NewTable(3, 1);
              layout.Dock = DockStyle.Top;
 -            layout.Height = 610;
-+            layout.Height = 716;
++            layout.Height = 772;
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
              layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
@@ -354,7 +519,7 @@ index 9f0f68b..6a6fba2 100644
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
 -            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 184));
-+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
++            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
              right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
              right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
              right.Controls.Add(BuildApiCard(), 0, 0);
@@ -370,7 +535,7 @@ index 9f0f68b..6a6fba2 100644
              apiInput.Value = SavedApiKey;
              apiInput.Submitted += (s, e) => SaveApiKey(null);
  
-@@ -1868,6 +1957,24 @@ namespace AchievementTracker
+@@ -1868,6 +1957,35 @@ namespace AchievementTracker
                  AppSettings.Save();
              };
  
@@ -392,10 +557,21 @@ index 9f0f68b..6a6fba2 100644
 +                AppSettings.Save();
 +            };
 +
++            Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
++            Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
++            ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
++            updateToggle.CheckedChanged += (s, e) =>
++            {
++                AppSettings.Current.AutoUpdateCheck = updateToggle.Checked;
++                AppSettings.Save();
++            };
++            FlatButton updateButton = new FlatButton { Text = "Check now", Kind = ButtonKind.Secondary };
++            updateButton.Click += (s, e) => Program.CheckForUpdatesNow();
++
              FlatButton diagnosticsButton = new FlatButton
              {
                  Text = "Export diagnostics",
-@@ -1905,6 +2012,12 @@ namespace AchievementTracker
+@@ -1905,7 +2023,17 @@ namespace AchievementTracker
              card.Controls.Add(milestoneLabel);
              card.Controls.Add(milestoneHint);
              card.Controls.Add(milestoneToggle);
@@ -405,10 +581,15 @@ index 9f0f68b..6a6fba2 100644
 +            card.Controls.Add(closeBackupLabel);
 +            card.Controls.Add(closeBackupHint);
 +            card.Controls.Add(closeBackupToggle);
++            card.Controls.Add(updateLabel);
++            card.Controls.Add(updateHint);
++            card.Controls.Add(updateToggle);
              card.Controls.Add(diagnosticsButton);
++            card.Controls.Add(updateButton);
              card.Resize += (s, e) =>
              {
-@@ -1915,7 +2028,13 @@ namespace AchievementTracker
+                 title.Location = new Point(20, 16);
+@@ -1915,7 +2043,17 @@ namespace AchievementTracker
                  milestoneLabel.Location = new Point(20, 92);
                  milestoneHint.Location = new Point(20, 112);
                  milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
@@ -419,12 +600,16 @@ index 9f0f68b..6a6fba2 100644
 +                closeBackupLabel.Location = new Point(20, 188);
 +                closeBackupHint.Location = new Point(20, 208);
 +                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
-+                diagnosticsButton.SetBounds(20, 240, Math.Min(190, card.Width - 40), 34);
++                updateLabel.Location = new Point(20, 236);
++                updateHint.Location = new Point(20, 256);
++                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
++                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
++                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
              };
              return card;
          }
 diff --git a/Program.cs b/Program.cs
-index 6c465be..6bae464 100644
+index 6c465be..d35d216 100644
 --- a/Program.cs
 +++ b/Program.cs
 @@ -55,7 +55,7 @@ namespace AchievementTracker
@@ -436,15 +621,26 @@ index 6c465be..6bae464 100644
          public static bool GetProgress(string appId, out int unlocked, out int total)
          {
              long now = Environment.TickCount64;
-@@ -146,6 +146,7 @@ namespace AchievementTracker
+@@ -146,6 +146,8 @@ namespace AchievementTracker
  
                  dashboard = new MainWindow();
                  UpdateWatchers(dashboard.GetTrackedGames());
 +                SessionTracker.Start();
++                StartAutoUpdateCheck();
  
                  TriggerDataDownload(dashboard.GetTrackedGames(), dashboard.SavedApiKey);
                  StartupManager.RefreshPathIfEnabled();
-@@ -198,6 +199,7 @@ namespace AchievementTracker
+@@ -194,10 +196,17 @@ namespace AchievementTracker
+             trayIcon.ContextMenuStrip.Items.Add("Test milestone popup", null, (s, e) => ShowTestMilestone());
+             trayIcon.ContextMenuStrip.Items.Add("-");
+             trayIcon.ContextMenuStrip.Items.Add(startItem);
++            trayIcon.ContextMenuStrip.Items.Add("Check for updates", null, (s, e) => CheckForUpdatesNow());
++            trayIcon.BalloonTipClicked += (s, e) =>
++            {
++                if (pendingUpdateUrl != null) OpenUrl(pendingUpdateUrl);
++            };
++            trayIcon.BalloonTipClosed += (s, e) => pendingUpdateUrl = null;
+             trayIcon.ContextMenuStrip.Items.Add("-");
              trayIcon.ContextMenuStrip.Items.Add("Exit Tracker", null, (s, e) =>
              {
                  if (trayIcon != null) trayIcon.Visible = false;
@@ -452,17 +648,19 @@ index 6c465be..6bae464 100644
                  OverlayServer.Stop();
                  Environment.Exit(0);
              });
-@@ -253,20 +255,15 @@ namespace AchievementTracker
+@@ -253,20 +262,17 @@ namespace AchievementTracker
                      AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
  
                      // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
 -                    string[] emuFolders = { @"Steam\CODEX", @"Steam\RUNE", @"Steam\FLT", @"Steam\TENOKE", @"OnlineFix" };
 -
 -                    foreach (string emu in emuFolders)
-+                    foreach (var source in EmulatorSources.PublicIniRoots)
++                    foreach (var source in EmulatorSources.IniDirs(appId))
                      {
 -                        string emuDir = Path.Combine(publicDocs, "Documents", emu, appId);
-+                        string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
++                        string emuDir = source.Dir;
++                        // Emulators we only watch when they are already installed (RLD!) do not get an empty folder made for them.
++                        if (!source.CreateMissing && !Directory.Exists(Path.GetDirectoryName(emuDir))) continue;
                          Directory.CreateDirectory(emuDir);
  
 -                        // Pre-scan directories to set baseline
@@ -479,7 +677,24 @@ index 6c465be..6bae464 100644
  
                          // Watch the whole directory including subfolders to catch everything
                          AttachWatcher(emuDir, "*", (s, e) => {
-@@ -287,6 +284,22 @@ namespace AchievementTracker
+@@ -275,6 +281,16 @@ namespace AchievementTracker
+                                 ParseIniForChanges(appId, e.FullPath);
+                         });
+                     }
++
++                    // 3. WATCH EMPRESS (Goldberg-style achievements.json)
++                    foreach (var empress in EmulatorSources.EmpressDirs(appId))
++                    {
++                        if (!Directory.Exists(Path.GetDirectoryName(empress.Dir))) continue;   // only where EMPRESS is installed
++                        Directory.CreateDirectory(empress.Dir);
++                        foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
++                            LoadBaselineState(appId, file);
++                        AttachWatcher(empress.Dir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId));
++                    }
+                 }
+                 catch (Exception ex)
+                 {
+@@ -287,6 +303,22 @@ namespace AchievementTracker
              NotifyProgressChanged();
          }
  
@@ -502,7 +717,7 @@ index 6c465be..6bae464 100644
      static void AttachWatcher(string directory, string filter, FileSystemEventHandler onChanged)
          {
              FileSystemWatcher watcher = new FileSystemWatcher(directory, filter)
-@@ -533,7 +546,7 @@ namespace AchievementTracker
+@@ -533,7 +565,7 @@ namespace AchievementTracker
              {
                  string prefix = appId + "_";
                  int total = achievementNames.Keys.Count(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
@@ -511,21 +726,28 @@ index 6c465be..6bae464 100644
  
                  int unlocked = previousState.Count(entry => entry.Value && entry.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                  unlocked = Math.Min(unlocked, total);
-@@ -602,12 +615,7 @@ namespace AchievementTracker
+@@ -602,15 +634,13 @@ namespace AchievementTracker
              string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
              if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
  
 -            (string Label, string Sub)[] emulators =
--            {
++            foreach (var emulator in EmulatorSources.IniDirs(appId))
+             {
 -                ("CODEX", @"Steam\CODEX"), ("RUNE", @"Steam\RUNE"), ("FLT", @"Steam\FLT"),
 -                ("TENOKE", @"Steam\TENOKE"), ("OnlineFix", "OnlineFix")
 -            };
 -            foreach (var emulator in emulators)
-+            foreach (var emulator in EmulatorSources.PublicIniRoots)
++                if (includeMissing || Directory.Exists(emulator.Dir)) folders.Add((emulator.Label, emulator.Dir));
++            }
++            foreach (var empress in EmulatorSources.EmpressDirs(appId))
              {
-                 string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
-                 if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
-@@ -676,17 +684,15 @@ namespace AchievementTracker
+-                string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
+-                if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
++                if (includeMissing || Directory.Exists(empress.Dir)) folders.Add((empress.Label, empress.Dir));
+             }
+             return folders;
+         }
+@@ -676,17 +706,15 @@ namespace AchievementTracker
  
          static async Task DownloadAllGameData(List<TrackedGame> games, string apiKey)
          {
@@ -546,7 +768,7 @@ index 6c465be..6bae464 100644
                  {
                      foreach (var game in games) LoadGseAchievementBaselines(game.AppId);
                      File.WriteAllText(dictionaryPath, JsonSerializer.Serialize(achievementNames, new JsonSerializerOptions { WriteIndented = true }));
-@@ -765,23 +771,27 @@ namespace AchievementTracker
+@@ -765,23 +793,27 @@ namespace AchievementTracker
          {
              try
              {
@@ -589,10 +811,82 @@ index 6c465be..6bae464 100644
                      }
                  }
              } catch { }
-@@ -873,6 +883,17 @@ namespace AchievementTracker
+@@ -873,6 +905,89 @@ namespace AchievementTracker
          public static void ShowTestPopup(string? style = null) =>
              ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
  
++        // ---- updates ----
++        static string? pendingUpdateUrl;
++
++        static void OpenUrl(string url)
++        {
++            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
++        }
++
++        // Quietly checks a few seconds after startup, at most once a day, and only tells you if something newer exists.
++        static void StartAutoUpdateCheck()
++        {
++            _ = Task.Run(async () =>
++            {
++                try
++                {
++                    await Task.Delay(20000);
++                    AppSettings settings = AppSettings.Current;
++                    if (!settings.AutoUpdateCheck) return;
++                    if (DateTime.UtcNow - settings.LastUpdateCheckUtc < TimeSpan.FromHours(24)) return;
++
++                    UpdateResult result = await UpdateChecker.CheckAsync();
++                    if (!result.Ok) return;
++                    settings.LastUpdateCheckUtc = DateTime.UtcNow;
++                    AppSettings.Save();
++                    if (!result.UpdateAvailable) return;
++
++                    uiMarshal?.BeginInvoke(new Action(() =>
++                    {
++                        if (trayIcon == null) return;
++                        pendingUpdateUrl = result.Url;
++                        trayIcon.BalloonTipTitle = "Update available";
++                        trayIcon.BalloonTipText = "Achievement Tracker " + result.LatestVersion + " is out. Click to open the download page.";
++                        trayIcon.BalloonTipIcon = ToolTipIcon.Info;
++                        trayIcon.ShowBalloonTip(8000);
++                    }));
++                }
++                catch (Exception ex)
++                {
++                    AppLog.WriteError("update-check-failed", ex);
++                }
++            });
++        }
++
++        // The "Check for updates" tray item and Settings button: always answers with a message.
++        public static async void CheckForUpdatesNow()
++        {
++            UpdateResult result = await UpdateChecker.CheckAsync();
++            if (result.Ok)
++            {
++                AppSettings.Current.LastUpdateCheckUtc = DateTime.UtcNow;
++                AppSettings.Save();
++            }
++
++            if (!result.Ok)
++            {
++                MessageBox.Show("Could not reach GitHub to look for updates. Check your internet connection and try again.",
++                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
++            }
++            else if (result.UpdateAvailable)
++            {
++                DialogResult answer = MessageBox.Show(
++                    "Version " + result.LatestVersion + " is available. You have " + UpdateChecker.CurrentText + ".\n\nOpen the download page?",
++                    "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
++                if (answer == DialogResult.Yes) OpenUrl(result.Url);
++            }
++            else
++            {
++                MessageBox.Show("You are up to date (version " + UpdateChecker.CurrentText + ").",
++                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
++            }
++        }
++
 +        // Shown by SessionTracker when a game closes.
 +        public static void ShowSessionRecap(string appId, string game, string playTime, int unlocks) => ShowPopup(new PopupData
 +        {
@@ -983,10 +1277,10 @@ index 0000000..81044e3
 +}
 diff --git a/SmartFind.cs b/SmartFind.cs
 new file mode 100644
-index 0000000..5307a79
+index 0000000..4d34ddd
 --- /dev/null
 +++ b/SmartFind.cs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,77 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -1011,8 +1305,10 @@ index 0000000..5307a79
 +            HashSet<string> tracked = new HashSet<string>(trackedAppIds);
 +            Dictionary<string, FoundGame> found = new Dictionary<string, FoundGame>();
 +
-+            foreach (var source in EmulatorSources.PublicIniRoots)
-+                ScanRoot(Path.Combine(EmulatorSources.PublicDir, "Documents", source.Sub), source.Label, tracked, found);
++            foreach (var root in EmulatorSources.IniRoots())
++                ScanRoot(root.Root, root.Label, tracked, found);
++            foreach (var root in EmulatorSources.EmpressRoots())
++                ScanRoot(root.Root, root.Label, tracked, found);
 +
 +            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 +            ScanRoot(Path.Combine(appData, "Goldberg SteamEmu Saves"), "Goldberg", tracked, found);
@@ -1420,6 +1716,103 @@ index 7270361..776634a 100644
      /// <summary>Static avatar tile (first letter of a game on a coloured square).</summary>
      public class AvatarBox : Control
      {
+diff --git a/UpdateChecker.cs b/UpdateChecker.cs
+new file mode 100644
+index 0000000..760bf23
+--- /dev/null
++++ b/UpdateChecker.cs
+@@ -0,0 +1,91 @@
++using System;
++using System.Net.Http;
++using System.Reflection;
++using System.Text.Json;
++using System.Threading.Tasks;
++
++namespace AchievementTracker
++{
++    public class UpdateResult
++    {
++        public bool Ok { get; set; }                    // false: GitHub could not be reached or answered oddly
++        public bool UpdateAvailable { get; set; }
++        public string LatestVersion { get; set; } = "";
++        public string Url { get; set; } = "";
++    }
++
++    /// <summary>
++    /// Asks GitHub for the newest release of this project and compares it with the running version.
++    /// Nothing is downloaded or installed: the app only tells you and opens the release page.
++    /// </summary>
++    public static class UpdateChecker
++    {
++        public const string ReleasesPage = "https://github.com/TAHIR-MIYA/AchievementTracker/releases/latest";
++        private const string Api = "https://api.github.com/repos/TAHIR-MIYA/AchievementTracker/releases/latest";
++        private const string AllowedUrlStart = "https://github.com/TAHIR-MIYA/AchievementTracker/";
++
++        private static readonly HttpClient Http = CreateClient();
++
++        private static HttpClient CreateClient()
++        {
++            HttpClient client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
++            client.DefaultRequestHeaders.UserAgent.ParseAdd("AchievementTracker-UpdateCheck");   // GitHub requires a user agent
++            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
++            return client;
++        }
++
++        public static Version Current
++        {
++            get
++            {
++                Version? v = Assembly.GetExecutingAssembly().GetName().Version;
++                return v == null ? new Version(1, 0, 0) : new Version(v.Major, v.Minor, Math.Max(0, v.Build));
++            }
++        }
++
++        public static string CurrentText => Current.ToString(3);
++
++        public static async Task<UpdateResult> CheckAsync()
++        {
++            try
++            {
++                using HttpResponseMessage response = await Http.GetAsync(Api);
++                if (!response.IsSuccessStatusCode) return new UpdateResult();
++
++                using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++                string tag = doc.RootElement.TryGetProperty("tag_name", out JsonElement t) ? t.GetString() ?? "" : "";
++                string url = doc.RootElement.TryGetProperty("html_url", out JsonElement u) ? u.GetString() ?? "" : "";
++
++                if (!TryParseVersion(tag, out Version latest)) return new UpdateResult();
++                if (!url.StartsWith(AllowedUrlStart, StringComparison.OrdinalIgnoreCase)) url = ReleasesPage;
++
++                return new UpdateResult
++                {
++                    Ok = true,
++                    UpdateAvailable = latest > Current,
++                    LatestVersion = latest.ToString(3),
++                    Url = url
++                };
++            }
++            catch
++            {
++                return new UpdateResult();   // offline, rate limited or an unexpected answer
++            }
++        }
++
++        // "v1.7.0", "1.7.0" and "v1.7.0-beta" all read as 1.7.0
++        private static bool TryParseVersion(string tag, out Version version)
++        {
++            string text = tag.Trim().TrimStart('v', 'V');
++            int dash = text.IndexOfAny(new[] { '-', '+', ' ' });
++            if (dash >= 0) text = text.Substring(0, dash);
++            if (Version.TryParse(text, out Version? parsed) && parsed != null)
++            {
++                version = new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build));
++                return true;
++            }
++            version = new Version(0, 0, 0);
++            return false;
++        }
++    }
++}
 diff --git a/tracked_games.json b/tracked_games.json
 index 1e17d48..658330a 100644
 --- a/tracked_games.json

@@ -98,6 +98,7 @@ namespace AchievementTracker
         static ConcurrentDictionary<string, int> progressMilestones = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         static NotifyIcon? trayIcon;
+        static string? pendingUpdateUrl;
         static Mutex? instanceMutex;            // held for the whole life of the app: only one copy may run
         static EventWaitHandle? showRequest;    // a second start sets this to ask the running copy to show its window
         static Control? uiMarshal;              // lets the listener thread reach the UI thread
@@ -147,6 +148,7 @@ namespace AchievementTracker
                 dashboard = new MainWindow();
                 UpdateWatchers(dashboard.GetTrackedGames());
                 SessionTracker.Start();
+                StartAutoUpdateCheck();
 
                 TriggerDataDownload(dashboard.GetTrackedGames(), dashboard.SavedApiKey);
                 StartupManager.RefreshPathIfEnabled();
@@ -195,6 +197,12 @@ namespace AchievementTracker
             trayIcon.ContextMenuStrip.Items.Add("Test milestone popup", null, (s, e) => ShowTestMilestone());
             trayIcon.ContextMenuStrip.Items.Add("-");
             trayIcon.ContextMenuStrip.Items.Add(startItem);
+            trayIcon.ContextMenuStrip.Items.Add("Check for updates", null, (s, e) => CheckForUpdatesNow());
+            trayIcon.BalloonTipClicked += (s, e) =>
+            {
+                if (pendingUpdateUrl != null) OpenUrl(pendingUpdateUrl);
+            };
+            trayIcon.BalloonTipClosed += (s, e) => pendingUpdateUrl = null;
             trayIcon.ContextMenuStrip.Items.Add("-");
             trayIcon.ContextMenuStrip.Items.Add("Exit Tracker", null, (s, e) =>
             {
@@ -225,8 +233,6 @@ namespace AchievementTracker
             }
             activeWatchers.Clear();
 
-            string publicDocs = Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
-
             foreach (var game in games)
             {
                 string appId = game.AppId.Trim();
@@ -254,10 +260,11 @@ namespace AchievementTracker
                     }
                     AttachWatcher(gseBaseDir, "achievements.json", (s, e) => OnAchievementFileChanged(s, e, appId, onlyKnownAchievements: true));
 
-                    // 2. WATCH ALL INI EMULATORS (CODEX, RUNE, FLT, TENOKE, OnlineFix)
-                    foreach (var source in EmulatorSources.PublicIniRoots)
+                    // 2. Watch each installed INI emulator root.
+                    foreach (var source in EmulatorSources.IniDirs(appId))
                     {
-                        string emuDir = Path.Combine(publicDocs, "Documents", source.Sub, appId);
+                        string emuDir = source.Dir;
+                        if (!source.CreateMissing && !Directory.Exists(Path.GetDirectoryName(emuDir))) continue;
                         Directory.CreateDirectory(emuDir);
 
                         // Pre-scan the whole folder (any depth, e.g. OnlineFix\<id>\Stats\Achievements.ini)
@@ -271,6 +278,17 @@ namespace AchievementTracker
                             if (lowerName.Contains("achievement") || lowerName.Contains("stats"))
                                 ParseIniForChanges(appId, e.FullPath);
                         });
+                    }
+
+                    // 3. Watch EMPRESS achievement files in its supported locations.
+                    foreach (var empress in EmulatorSources.EmpressDirs(appId))
+                    {
+                        if (!Directory.Exists(Path.GetDirectoryName(empress.Dir))) continue;
+                        Directory.CreateDirectory(empress.Dir);
+                        foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
+                            LoadBaselineState(appId, file);
+                        AttachWatcher(empress.Dir, "achievements.json",
+                            (s, e) => OnAchievementFileChanged(s, e, appId));
                     }
                 }
                 catch (Exception ex)
@@ -610,15 +628,16 @@ namespace AchievementTracker
         public static List<(string Label, string Dir)> GetAchievementFolders(string appId, bool includeMissing = false)
         {
             List<(string Label, string Dir)> folders = new List<(string Label, string Dir)>();
-            string publicDir = Environment.GetEnvironmentVariable("PUBLIC") ?? @"C:\Users\Public";
-
             string goldberg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Goldberg SteamEmu Saves", appId);
             if (includeMissing || Directory.Exists(goldberg)) folders.Add(("Goldberg", goldberg));
 
-            foreach (var emulator in EmulatorSources.PublicIniRoots)
+            foreach (var emulator in EmulatorSources.IniDirs(appId))
             {
-                string dir = Path.Combine(publicDir, "Documents", emulator.Sub, appId);
-                if (includeMissing || Directory.Exists(dir)) folders.Add((emulator.Label, dir));
+                if (includeMissing || Directory.Exists(emulator.Dir)) folders.Add((emulator.Label, emulator.Dir));
+            }
+            foreach (var empress in EmulatorSources.EmpressDirs(appId))
+            {
+                if (includeMissing || Directory.Exists(empress.Dir)) folders.Add((empress.Label, empress.Dir));
             }
             return folders;
         }
@@ -882,6 +901,74 @@ namespace AchievementTracker
 
         public static void ShowTestPopup(string? style = null) =>
             ShowPopup(new PopupData { Name = "Test Achievement", Percent = 1.8, Style = style });
+
+        static void OpenUrl(string url)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { AppLog.WriteError("open-update-url-failed", ex); }
+        }
+
+        static void StartAutoUpdateCheck()
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(20000);
+                    AppSettings settings = AppSettings.Current;
+                    if (!settings.AutoUpdateCheck ||
+                        DateTime.UtcNow - settings.LastUpdateCheckUtc < TimeSpan.FromHours(24)) return;
+
+                    UpdateResult result = await UpdateChecker.CheckAsync();
+                    if (!result.Ok) return;
+                    settings.LastUpdateCheckUtc = DateTime.UtcNow;
+                    AppSettings.Save();
+                    if (!result.UpdateAvailable) return;
+
+                    uiMarshal?.BeginInvoke(new Action(() =>
+                    {
+                        if (trayIcon == null) return;
+                        pendingUpdateUrl = result.Url;
+                        trayIcon.BalloonTipTitle = "Update available";
+                        trayIcon.BalloonTipText = "Achievement Tracker " + result.LatestVersion + " is out. Click to open the download page.";
+                        trayIcon.BalloonTipIcon = ToolTipIcon.Info;
+                        trayIcon.ShowBalloonTip(8000);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    AppLog.WriteError("update-check-failed", ex);
+                }
+            });
+        }
+
+        public static async void CheckForUpdatesNow()
+        {
+            UpdateResult result = await UpdateChecker.CheckAsync();
+            if (result.Ok)
+            {
+                AppSettings.Current.LastUpdateCheckUtc = DateTime.UtcNow;
+                AppSettings.Save();
+            }
+
+            if (!result.Ok)
+            {
+                MessageBox.Show("Could not reach GitHub to look for updates. Check your internet connection and try again.",
+                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else if (result.UpdateAvailable)
+            {
+                DialogResult answer = MessageBox.Show(
+                    "Version " + result.LatestVersion + " is available. You have " + UpdateChecker.CurrentText + ".\n\nOpen the download page?",
+                    "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (answer == DialogResult.Yes) OpenUrl(result.Url);
+            }
+            else
+            {
+                MessageBox.Show("You are up to date (version " + UpdateChecker.CurrentText + ").",
+                    "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
 
         // Shown by SessionTracker when a game closes.
         public static void ShowSessionRecap(string appId, string game, string playTime, int unlocks) => ShowPopup(new PopupData

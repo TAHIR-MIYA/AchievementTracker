@@ -1683,7 +1683,7 @@ namespace AchievementTracker
 
             TableLayoutPanel layout = NewTable(3, 1);
             layout.Dock = DockStyle.Top;
-            layout.Height = 716;
+            layout.Height = 772;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
@@ -1693,7 +1693,7 @@ namespace AchievementTracker
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 290));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.Controls.Add(BuildApiCard(), 0, 0);
@@ -1975,6 +1975,17 @@ namespace AchievementTracker
                 AppSettings.Save();
             };
 
+            Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
+            Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
+            ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
+            updateToggle.CheckedChanged += (s, e) =>
+            {
+                AppSettings.Current.AutoUpdateCheck = updateToggle.Checked;
+                AppSettings.Save();
+            };
+            FlatButton updateButton = new FlatButton { Text = "Check now", Kind = ButtonKind.Secondary };
+            updateButton.Click += (s, e) => Program.CheckForUpdatesNow();
+
             FlatButton diagnosticsButton = new FlatButton
             {
                 Text = "Export diagnostics",
@@ -2018,7 +2029,11 @@ namespace AchievementTracker
             card.Controls.Add(closeBackupLabel);
             card.Controls.Add(closeBackupHint);
             card.Controls.Add(closeBackupToggle);
+            card.Controls.Add(updateLabel);
+            card.Controls.Add(updateHint);
+            card.Controls.Add(updateToggle);
             card.Controls.Add(diagnosticsButton);
+            card.Controls.Add(updateButton);
             card.Resize += (s, e) =>
             {
                 title.Location = new Point(20, 16);
@@ -2034,7 +2049,11 @@ namespace AchievementTracker
                 closeBackupLabel.Location = new Point(20, 188);
                 closeBackupHint.Location = new Point(20, 208);
                 closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
-                diagnosticsButton.SetBounds(20, 240, Math.Min(190, card.Width - 40), 34);
+                updateLabel.Location = new Point(20, 236);
+                updateHint.Location = new Point(20, 256);
+                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
+                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
+                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
             };
             return card;
         }
