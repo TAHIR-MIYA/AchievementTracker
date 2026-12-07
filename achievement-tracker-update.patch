@@ -1,279 +1,159 @@
-diff --git a/MainWindow.cs b/MainWindow.cs
-index 9f4102c..a96f761 100644
---- a/MainWindow.cs
-+++ b/MainWindow.cs
-@@ -1676,37 +1676,63 @@ namespace AchievementTracker
+diff --git a/GameDetailsWindow.cs b/GameDetailsWindow.cs
+index 1235019..0d5eed3 100644
+--- a/GameDetailsWindow.cs
++++ b/GameDetailsWindow.cs
+@@ -44,6 +44,7 @@ namespace AchievementTracker
+         private Label noResults = null!;
+         private Label subtitleLabel = null!;
+         private readonly bool isOverlay;
++        private ContextMenuStrip guideMenu = null!;
  
-         // ------------------------------------------------------------------ settings page
- 
-+        // Settings are split into sections (like the category list in Achievement Watcher Next):
-+        // a list on the left and only the chosen section on the right.
-+        private int settingsSection;
-+
-         private Panel BuildSettingsPage()
+         public GameDetailsWindow(TrackedGame game, string apiKey, bool isOverlay = false, Screen? targetScreen = null)
          {
-             Panel page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
--            Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
+@@ -85,6 +86,10 @@ namespace AchievementTracker
+             achievementList.DrawItem += AchievementList_DrawItem;
+             listArea.Controls.Add(achievementList);
  
--            TableLayoutPanel layout = NewTable(3, 1);
--            layout.Dock = DockStyle.Top;
--            layout.Height = 772;
--            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
--            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
--            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
--            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-+            string[] names = { "Popups", "OBS recording", "General", "Steam", "Updates and support" };
-+            Panel[] sections = new Panel[names.Length];
- 
--            TableLayoutPanel right = NewTable(1, 5);
--            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 346));
--            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
--            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
--            right.Controls.Add(BuildApiCard(), 0, 0);
--            right.Controls.Add(BuildGeneralCard(), 0, 2);
--            right.Controls.Add(BuildObsStepsCard(), 0, 4);
-+            Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Base };
-+            sections[0] = BuildSettingsSection(content, (BuildPopupsCard(), 760));
-+            sections[1] = BuildSettingsSection(content, (BuildObsStepsCard(), 270));
-+            sections[2] = BuildSettingsSection(content, (BuildGeneralCard(), 244));
-+            sections[3] = BuildSettingsSection(content, (BuildApiCard(), 140));
-+            sections[4] = BuildSettingsSection(content, (BuildUpdatesCard(), 152));
- 
--            layout.Controls.Add(BuildPopupsCard(), 0, 0);
--            layout.Controls.Add(right, 2, 0);
--            scroll.Controls.Add(layout);
--            page.Controls.Add(scroll);
-+            SettingsNav nav = new SettingsNav { Dock = DockStyle.Left, Width = 236, Items = names };
-+            Panel gap = new Panel { Dock = DockStyle.Left, Width = 16, BackColor = Theme.Base };
++            // Right-click an achievement for guide links (not in the small in-game overlay window)
++            guideMenu = GuideLinks.CreateMenu();
++            if (!isOverlay) achievementList.MouseUp += AchievementList_MouseUp;
 +
-+            if (settingsSection < 0 || settingsSection >= names.Length) settingsSection = 0;
-+            for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
-+            nav.SelectedChanged += (s, e) =>
+             // Search box and All / Unlocked / Locked filter above the list
+             Panel filterBar = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = Theme.Base };
+             searchBox = new ModernTextBox { PlaceholderText = "Search achievements", Backdrop = Theme.Base };
+@@ -146,6 +151,16 @@ namespace AchievementTracker
+             headerPanel.Controls.Add(titleLabel);
+             headerPanel.Controls.Add(subtitleLabel);
+             headerPanel.Controls.Add(unlockChart);
++
++            // Guides button: Steam guides, achievements page and a web search for this game
++            FlatButton guidesButton = new FlatButton { Text = "Guides", Kind = ButtonKind.Secondary, Visible = !isOverlay };
++            guidesButton.SetBounds(138, 102, 110, 28);
++            guidesButton.Click += (s, e) =>
 +            {
-+                settingsSection = nav.SelectedIndex;
-+                for (int i = 0; i < sections.Length; i++) sections[i].Visible = i == settingsSection;
++                GuideLinks.FillGameMenu(guideMenu, game);
++                guideMenu.Show(guidesButton, new Point(0, guidesButton.Height));
 +            };
-+            nav.SelectedIndex = settingsSection;
-+
-+            // Dock order: the control added first is docked last
-+            page.Controls.Add(content);
-+            page.Controls.Add(gap);
-+            page.Controls.Add(nav);
-             return page;
-         }
- 
-+        // One section: its cards stacked from the top, no wider than 860 pixels so rows stay readable on big windows.
-+        private Panel BuildSettingsSection(Panel host, params (CardPanel Card, int Height)[] cards)
-+        {
-+            Panel section = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Base };
-+            for (int i = cards.Length - 1; i >= 0; i--)
-+            {
-+                cards[i].Card.Dock = DockStyle.Top;
-+                cards[i].Card.Height = cards[i].Height;
-+                section.Controls.Add(cards[i].Card);
-+                if (i > 0) section.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 16, BackColor = Theme.Base });
-+            }
-+            section.Resize += (s, e) =>
-+            {
-+                int extra = Math.Max(0, section.ClientSize.Width - 860);
-+                section.Padding = new Padding(0, 0, extra, 0);
-+            };
-+            host.Controls.Add(section);
-+            return section;
-+        }
-+
-         private CardPanel BuildPopupsCard()
-         {
-             CardPanel card = NewCard();
-@@ -1975,6 +2001,43 @@ namespace AchievementTracker
-                 AppSettings.Save();
-             };
- 
-+            card.Controls.Add(title);
-+            card.Controls.Add(startLabel);
-+            card.Controls.Add(startHint);
-+            card.Controls.Add(startupToggle);
-+            card.Controls.Add(milestoneLabel);
-+            card.Controls.Add(milestoneHint);
-+            card.Controls.Add(milestoneToggle);
-+            card.Controls.Add(recapLabel);
-+            card.Controls.Add(recapHint);
-+            card.Controls.Add(recapToggle);
-+            card.Controls.Add(closeBackupLabel);
-+            card.Controls.Add(closeBackupHint);
-+            card.Controls.Add(closeBackupToggle);
-+            card.Resize += (s, e) =>
-+            {
-+                title.Location = new Point(20, 16);
-+                startLabel.Location = new Point(20, 44);
-+                startHint.Location = new Point(20, 64);
-+                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
-+                milestoneLabel.Location = new Point(20, 92);
-+                milestoneHint.Location = new Point(20, 112);
-+                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
-+                recapLabel.Location = new Point(20, 140);
-+                recapHint.Location = new Point(20, 160);
-+                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
-+                closeBackupLabel.Location = new Point(20, 188);
-+                closeBackupHint.Location = new Point(20, 208);
-+                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
-+            };
-+            return card;
-+        }
-+
-+        private CardPanel BuildUpdatesCard()
-+        {
-+            CardPanel card = NewCard();
-+            Label title = MakeLabel("Updates and support", Theme.Heading, Theme.Text, Theme.Surface);
-+
-             Label updateLabel = MakeLabel("Check for updates", Theme.Body, Theme.Text, Theme.Surface);
-             Label updateHint = MakeLabel("Looks on GitHub once a day, version " + UpdateChecker.CurrentText, Theme.Small, Theme.Muted, Theme.Surface);
-             ToggleSwitch updateToggle = new ToggleSwitch { Checked = AppSettings.Current.AutoUpdateCheck };
-@@ -2017,18 +2080,6 @@ namespace AchievementTracker
-             };
- 
-             card.Controls.Add(title);
--            card.Controls.Add(startLabel);
--            card.Controls.Add(startHint);
--            card.Controls.Add(startupToggle);
--            card.Controls.Add(milestoneLabel);
--            card.Controls.Add(milestoneHint);
--            card.Controls.Add(milestoneToggle);
--            card.Controls.Add(recapLabel);
--            card.Controls.Add(recapHint);
--            card.Controls.Add(recapToggle);
--            card.Controls.Add(closeBackupLabel);
--            card.Controls.Add(closeBackupHint);
--            card.Controls.Add(closeBackupToggle);
-             card.Controls.Add(updateLabel);
-             card.Controls.Add(updateHint);
-             card.Controls.Add(updateToggle);
-@@ -2037,23 +2088,11 @@ namespace AchievementTracker
-             card.Resize += (s, e) =>
++            headerPanel.Controls.Add(guidesButton);
+             layoutHeader = () =>
              {
-                 title.Location = new Point(20, 16);
--                startLabel.Location = new Point(20, 44);
--                startHint.Location = new Point(20, 64);
--                startupToggle.Location = new Point(card.Width - 20 - startupToggle.Width, 46);
--                milestoneLabel.Location = new Point(20, 92);
--                milestoneHint.Location = new Point(20, 112);
--                milestoneToggle.Location = new Point(card.Width - 20 - milestoneToggle.Width, 94);
--                recapLabel.Location = new Point(20, 140);
--                recapHint.Location = new Point(20, 160);
--                recapToggle.Location = new Point(card.Width - 20 - recapToggle.Width, 142);
--                closeBackupLabel.Location = new Point(20, 188);
--                closeBackupHint.Location = new Point(20, 208);
--                closeBackupToggle.Location = new Point(card.Width - 20 - closeBackupToggle.Width, 190);
--                updateLabel.Location = new Point(20, 236);
--                updateHint.Location = new Point(20, 256);
--                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 238);
--                diagnosticsButton.SetBounds(20, 296, Math.Min(190, card.Width - 40), 34);
--                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 296, 120, 34);
-+                updateLabel.Location = new Point(20, 44);
-+                updateHint.Location = new Point(20, 64);
-+                updateToggle.Location = new Point(card.Width - 20 - updateToggle.Width, 46);
-+                diagnosticsButton.SetBounds(20, 100, Math.Min(190, card.Width - 40), 34);
-+                updateButton.SetBounds(20 + Math.Min(190, card.Width - 40) + 10, 100, 120, 34);
-             };
-             return card;
+                 int reserved = unlockChart.Visible ? unlockChart.Width + 24 : 0;
+@@ -159,6 +174,17 @@ namespace AchievementTracker
+             Controls.Add(headerPanel);
          }
-diff --git a/UiKit.cs b/UiKit.cs
-index 776634a..0a5bc4f 100644
---- a/UiKit.cs
-+++ b/UiKit.cs
-@@ -948,6 +948,92 @@ namespace AchievementTracker
-         }
-     }
  
-+    /// <summary>A vertical list of categories (used on the Settings page): one is selected, the rest highlight on hover.</summary>
-+    public class SettingsNav : Control
++        private void AchievementList_MouseUp(object? sender, MouseEventArgs e)
++        {
++            if (e.Button != MouseButtons.Right) return;
++            int index = achievementList.HoverIndex;
++            if (index < 0 || index >= achievementList.Items.Count) return;
++            if (achievementList.Items[index] is not AchievementRow row) return;
++
++            GuideLinks.FillAchievementMenu(guideMenu, game, row.Name);
++            guideMenu.Show(achievementList, e.Location);
++        }
++
+         private void Overlay_ProgressChanged(object? sender, EventArgs e)
+         {
+             if (IsDisposed || !IsHandleCreated) return;
+diff --git a/GuideLinks.cs b/GuideLinks.cs
+new file mode 100644
+index 0000000..74f274d
+--- /dev/null
++++ b/GuideLinks.cs
+@@ -0,0 +1,95 @@
++using System;
++using System.Diagnostics;
++using System.Drawing;
++using System.Windows.Forms;
++
++namespace AchievementTracker
++{
++    /// <summary>
++    /// Links to places that help with a game's achievements: Steam's own pages, community guides and a web search.
++    /// The app only opens these in your browser; nothing is downloaded.
++    /// </summary>
++    public static class GuideLinks
 +    {
-+        private const int RowHeight = 46;
-+        private string[] items = new string[0];
-+        private int selected;
-+        private int hover = -1;
++        private static bool IsAppId(string appId) => uint.TryParse(appId, out _);
 +
-+        public event EventHandler? SelectedChanged;
-+        public Color Backdrop { get; set; } = Theme.Base;
++        public static string SteamGuides(string appId) => "https://steamcommunity.com/app/" + appId + "/guides/";
 +
-+        public SettingsNav()
++        public static string SteamGuideSearch(string appId, string text) =>
++            SteamGuides(appId) + "?searchText=" + Uri.EscapeDataString(text);
++
++        public static string SteamAchievements(string appId) => "https://steamcommunity.com/stats/" + appId + "/achievements/";
++
++        public static string SteamHunters(string appId) => "https://steamhunters.com/apps/" + appId + "/achievements";
++
++        public static string WebSearch(string query) => "https://www.google.com/search?q=" + Uri.EscapeDataString(query);
++
++        /// <summary>Opens a link in the default browser. Only https links are allowed.</summary>
++        public static void Open(string url)
 +        {
-+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-+            Cursor = Cursors.Hand;
-+        }
-+
-+        public string[] Items
-+        {
-+            get => items;
-+            set { items = value ?? new string[0]; Invalidate(); }
-+        }
-+
-+        public int SelectedIndex
-+        {
-+            get => selected;
-+            set
++            try
 +            {
-+                if (value < 0 || value >= items.Length || value == selected) return;
-+                selected = value;
-+                Invalidate();
-+                SelectedChanged?.Invoke(this, EventArgs.Empty);
++                if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
++                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 +            }
++            catch { }
 +        }
 +
-+        protected override void OnMouseMove(MouseEventArgs e)
-+        {
-+            base.OnMouseMove(e);
-+            int index = e.Y / RowHeight;
-+            int next = index >= 0 && index < items.Length ? index : -1;
-+            if (next != hover) { hover = next; Invalidate(); }
-+        }
++        // ---------------------------------------------------------------- menus
 +
-+        protected override void OnMouseLeave(EventArgs e)
++        public static ContextMenuStrip CreateMenu()
 +        {
-+            base.OnMouseLeave(e);
-+            if (hover != -1) { hover = -1; Invalidate(); }
-+        }
-+
-+        protected override void OnMouseClick(MouseEventArgs e)
-+        {
-+            base.OnMouseClick(e);
-+            int index = e.Y / RowHeight;
-+            if (index >= 0 && index < items.Length) SelectedIndex = index;
-+        }
-+
-+        protected override void OnPaint(PaintEventArgs e)
-+        {
-+            Graphics g = e.Graphics;
-+            g.Clear(Backdrop);
-+            Theme.Smooth(g);
-+
-+            for (int i = 0; i < items.Length; i++)
++            return new ContextMenuStrip
 +            {
-+                Rectangle row = new Rectangle(0, i * RowHeight, Math.Max(2, Width - 1), RowHeight - 6);
-+                bool isSelected = i == selected;
++                ShowImageMargin = false,
++                Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()) { RoundedEdges = false },
++                BackColor = Theme.Surface,
++                ForeColor = Theme.Text,
++                Font = Theme.Body
++            };
++        }
 +
-+                if (isSelected || i == hover)
-+                {
-+                    using (GraphicsPath path = Theme.RoundedRect(row, 10f))
-+                    using (SolidBrush fill = new SolidBrush(isSelected ? Theme.Raised : Theme.Blend(Theme.Base, Theme.Surface, 0.7f)))
-+                        g.FillPath(fill, path);
-+                }
-+                if (isSelected)
-+                {
-+                    using (GraphicsPath bar = Theme.RoundedRect(new Rectangle(row.X + 6, row.Y + 10, 3, row.Height - 20), 1.5f))
-+                    using (SolidBrush barBrush = new SolidBrush(Theme.Accent))
-+                        g.FillPath(barBrush, bar);
-+                }
-+
-+                Rectangle textBounds = new Rectangle(row.X + 22, row.Y, Math.Max(10, row.Width - 30), row.Height);
-+                Theme.DrawText(g, items[i], Theme.Body, isSelected ? Theme.Text : Theme.TextDim, textBounds, TextFormatFlags.Left);
++        /// <summary>Game-wide links (the Guides button in the achievements window).</summary>
++        public static void FillGameMenu(ContextMenuStrip menu, TrackedGame game)
++        {
++            menu.Items.Clear();
++            if (IsAppId(game.AppId))
++            {
++                menu.Items.Add("Steam Community guides", null, (s, e) => Open(SteamGuides(game.AppId)));
++                menu.Items.Add("Steam achievements page", null, (s, e) => Open(SteamAchievements(game.AppId)));
++                menu.Items.Add("SteamHunters (difficulty and rarity)", null, (s, e) => Open(SteamHunters(game.AppId)));
 +            }
++            menu.Items.Add("Search: 100% achievement guide", null,
++                (s, e) => Open(WebSearch(game.Name + " 100% achievement guide")));
++        }
++
++        /// <summary>Links for one achievement (right-click in the list).</summary>
++        public static void FillAchievementMenu(ContextMenuStrip menu, TrackedGame game, string achievementName)
++        {
++            menu.Items.Clear();
++            string query = game.Name + " " + achievementName + " achievement guide";
++            menu.Items.Add("Find a guide for this achievement", null, (s, e) => Open(WebSearch(query)));
++            if (IsAppId(game.AppId))
++                menu.Items.Add("Search Steam Community guides", null, (s, e) => Open(SteamGuideSearch(game.AppId, achievementName)));
++            menu.Items.Add("Copy achievement name", null, (s, e) =>
++            {
++                try { Clipboard.SetText(achievementName); } catch { }
++            });
++        }
++
++        private sealed class DarkMenuColors : ProfessionalColorTable
++        {
++            public override Color ToolStripDropDownBackground => Theme.Surface;
++            public override Color ImageMarginGradientBegin => Theme.Surface;
++            public override Color ImageMarginGradientMiddle => Theme.Surface;
++            public override Color ImageMarginGradientEnd => Theme.Surface;
++            public override Color MenuItemSelected => Theme.Hover;
++            public override Color MenuItemSelectedGradientBegin => Theme.Hover;
++            public override Color MenuItemSelectedGradientEnd => Theme.Hover;
++            public override Color MenuItemBorder => Theme.Hover;
++            public override Color MenuBorder => Theme.Border;
++            public override Color SeparatorDark => Theme.Border;
++            public override Color SeparatorLight => Theme.Border;
 +        }
 +    }
-+
-     /// <summary>
-     /// The banner on top of the Library: overall completion ring, achievement count,
-     /// small stat chips and one overall progress bar.
++}

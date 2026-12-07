@@ -44,6 +44,7 @@ namespace AchievementTracker
         private Label noResults = null!;
         private Label subtitleLabel = null!;
         private readonly bool isOverlay;
+        private ContextMenuStrip guideMenu = null!;
 
         public GameDetailsWindow(TrackedGame game, string apiKey, bool isOverlay = false, Screen? targetScreen = null)
         {
@@ -84,6 +85,10 @@ namespace AchievementTracker
             achievementList = new RowListBox { Dock = DockStyle.Fill, ItemHeight = 84, BackColor = Theme.Base };
             achievementList.DrawItem += AchievementList_DrawItem;
             listArea.Controls.Add(achievementList);
+
+            // Right-click an achievement for guide links (not in the small in-game overlay window)
+            guideMenu = GuideLinks.CreateMenu();
+            if (!isOverlay) achievementList.MouseUp += AchievementList_MouseUp;
 
             // Search box and All / Unlocked / Locked filter above the list
             Panel filterBar = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = Theme.Base };
@@ -146,6 +151,16 @@ namespace AchievementTracker
             headerPanel.Controls.Add(titleLabel);
             headerPanel.Controls.Add(subtitleLabel);
             headerPanel.Controls.Add(unlockChart);
+
+            // Guides button: Steam guides, achievements page and a web search for this game
+            FlatButton guidesButton = new FlatButton { Text = "Guides", Kind = ButtonKind.Secondary, Visible = !isOverlay };
+            guidesButton.SetBounds(138, 102, 110, 28);
+            guidesButton.Click += (s, e) =>
+            {
+                GuideLinks.FillGameMenu(guideMenu, game);
+                guideMenu.Show(guidesButton, new Point(0, guidesButton.Height));
+            };
+            headerPanel.Controls.Add(guidesButton);
             layoutHeader = () =>
             {
                 int reserved = unlockChart.Visible ? unlockChart.Width + 24 : 0;
@@ -157,6 +172,17 @@ namespace AchievementTracker
 
             Controls.Add(listArea);
             Controls.Add(headerPanel);
+        }
+
+        private void AchievementList_MouseUp(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right) return;
+            int index = achievementList.HoverIndex;
+            if (index < 0 || index >= achievementList.Items.Count) return;
+            if (achievementList.Items[index] is not AchievementRow row) return;
+
+            GuideLinks.FillAchievementMenu(guideMenu, game, row.Name);
+            guideMenu.Show(achievementList, e.Location);
         }
 
         private void Overlay_ProgressChanged(object? sender, EventArgs e)
