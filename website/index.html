@@ -602,7 +602,14 @@ img { max-width: 100%; height: auto; display: block; }
 .gallery-overlay p { color: rgba(255,255,255,0.82); font-size: 0.85rem; margin: 0; }
 
 /* Download */
-.download { padding: 100px 0; text-align: center; position: relative; }
+.download {
+  min-height: 570px;
+  padding: 118px 0 96px;
+  text-align: center;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+}
 
 .download::before {
   content: "";
@@ -614,29 +621,60 @@ img { max-width: 100%; height: auto; display: block; }
   pointer-events: none;
 }
 
-.download-inner { position: relative; z-index: 1; max-width: 720px; margin: 0 auto; }
+.download-inner { position: relative; z-index: 1; width: 100%; max-width: 980px; margin: 0 auto; }
 
-.download h2 { font-size: clamp(2rem, 4vw, 2.75rem); margin-bottom: 12px; }
-.download p { color: var(--fg-muted); font-size: 1.1rem; margin-bottom: 40px; }
+.download h2 {
+  max-width: 760px;
+  margin: 0 auto 18px;
+  font-size: clamp(2.75rem, 5vw, 3.85rem);
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+}
+.download p {
+  max-width: 940px;
+  margin: 0 auto 34px;
+  color: var(--fg-muted);
+  font-size: clamp(1.05rem, 1.6vw, 1.32rem);
+  line-height: 1.55;
+}
 
 .version-badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 8px 16px;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 8px 18px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
   color: var(--fg-muted);
-  margin-bottom: 32px;
+  margin: 0 auto 34px;
 }
 
 .version-badge span { color: var(--accent); font-weight: 600; font-family: 'Space Grotesk', sans-serif; }
 
-.download-buttons { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-bottom: 32px; }
+.download-buttons { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-bottom: 38px; }
+.download-buttons .btn {
+  min-height: 68px;
+  border-radius: 12px;
+  padding-inline: 40px;
+  font-size: 1.05rem;
+}
+.download-buttons .btn-secondary {
+  min-width: 216px;
+  background: #252a33;
+  border-color: #303540;
+}
 
-.download-note { color: var(--fg-muted); font-size: 0.9rem; }
+.download-note {
+  margin: 0 auto !important;
+  color: var(--fg-muted);
+  font-size: 1.02rem;
+  line-height: 1.5;
+}
 .download-note a { font-weight: 500; }
 
 /* Requirements */
@@ -775,6 +813,13 @@ img { max-width: 100%; height: auto; display: block; }
   .menu-btn { display: flex; }
   .hero { padding: 60px 0 40px; }
   .features, .emulators, .gallery, .download, .requirements { padding: 60px 0; }
+  .download { min-height: 0; align-items: center; }
+  .download h2 { font-size: clamp(2.35rem, 12vw, 3rem); }
+  .download h2 br { display: none; }
+  .download p { font-size: 1rem; }
+  .version-badge { flex-wrap: wrap; border-radius: 18px; padding-inline: 14px; }
+  .download-buttons { width: 100%; }
+  .download-buttons .btn { width: 100%; padding-inline: 20px; }
   .features-grid { grid-template-columns: 1fr; }
   .gallery-grid { grid-template-columns: 1fr; }
   .footer-grid { grid-template-columns: 1fr; }
@@ -845,7 +890,7 @@ img { max-width: 100%; height: auto; display: block; }
     <div class="container">
       <div class="hero-inner">
         <div>
-          <span class="hero-badge">Latest release · v1.6.0</span>
+          <span class="hero-badge" id="latest-release-hero">Latest release</span>
           <h1 id="hero-title">Track every <span class="hero-accent">achievement</span> in real time</h1>
           <p class="lead">A lightweight Windows tracker that watches supported local achievement files and celebrates unlocks in real time. Works with Goldberg, CODEX, RUNE, FLT, TENOKE, OnlineFix, and other supported formats — no account required.</p>
 
@@ -1208,28 +1253,28 @@ img { max-width: 100%; height: auto; display: block; }
   <section class="download" id="download" aria-labelledby="download-title">
     <div class="container">
       <div class="download-inner">
-        <h2 id="download-title">Ready to track your achievements?</h2>
-        <p>Portable, no-install required. Just download, unzip, and run. Works on Windows 10/11 (x64).</p>
+        <h2 id="download-title">Ready to track<br>your achievements?</h2>
+        <p id="release-instructions">The latest Windows release is available on GitHub. Works on Windows 10/11 (x64).</p>
 
         <div class="version-badge">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
-          <span>Latest Release: v1.6.0</span>
+          <span id="release-version">Latest Release</span>
           <span>·</span>
-          <span>Released 29 November 2026</span>
+          <span id="release-date">Release date updates automatically</span>
           <span>·</span>
-          <span>Self-contained x64 ZIP</span>
+          <span id="release-package">Windows release</span>
         </div>
 
         <div class="download-buttons">
-          <a href="https://github.com/TAHIR-MIYA/AchievementTracker/releases/latest" target="_blank" rel="noopener" class="btn btn-primary" style="min-width: 220px;">
+          <a id="release-download" href="https://github.com/TAHIR-MIYA/AchievementTracker/releases/latest" target="_blank" rel="noopener" class="btn btn-primary" style="min-width: 220px;">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="7 10 12 15 17 10"/>
               <line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            Download from GitHub Releases
+            <span id="release-download-label">Download Latest Release</span>
           </a>
           <a href="https://github.com/TAHIR-MIYA/AchievementTracker" target="_blank" rel="noopener" class="btn btn-secondary">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -1501,6 +1546,81 @@ img { max-width: 100%; height: auto; display: block; }
   window.addEventListener('resize', function() {
     if (window.innerWidth > 640) setOpen(false);
   });
+})();
+
+// Keep the download details aligned with the latest published GitHub release.
+(function() {
+  const releaseApi = 'https://api.github.com/repos/TAHIR-MIYA/AchievementTracker/releases/latest';
+  const releasePage = 'https://github.com/TAHIR-MIYA/AchievementTracker/releases/latest';
+  const hero = document.getElementById('latest-release-hero');
+  const version = document.getElementById('release-version');
+  const date = document.getElementById('release-date');
+  const packageLabel = document.getElementById('release-package');
+  const instructions = document.getElementById('release-instructions');
+  const download = document.getElementById('release-download');
+  const downloadLabel = document.getElementById('release-download-label');
+
+  fetch(releaseApi, { headers: { Accept: 'application/vnd.github+json' } })
+    .then(function(response) {
+      if (!response.ok) throw new Error('GitHub release request failed: ' + response.status);
+      return response.json();
+    })
+    .then(function(release) {
+      if (!release.tag_name || !release.published_at || !Array.isArray(release.assets)) {
+        throw new Error('GitHub returned incomplete release details');
+      }
+
+      const releaseDate = new Date(release.published_at);
+      if (Number.isNaN(releaseDate.getTime())) throw new Error('GitHub returned an invalid release date');
+
+      const assets = release.assets.filter(function(asset) {
+        return asset && typeof asset.name === 'string' &&
+          typeof asset.browser_download_url === 'string' &&
+          asset.browser_download_url.indexOf('https://github.com/TAHIR-MIYA/AchievementTracker/releases/download/') === 0;
+      });
+      const installer = assets.find(function(asset) {
+        return /(?:setup|installer).*\.exe$/i.test(asset.name);
+      }) || assets.find(function(asset) {
+        return /\.msi$/i.test(asset.name);
+      });
+      const archive = assets.find(function(asset) {
+        return /\.zip$/i.test(asset.name);
+      });
+      const asset = installer || archive;
+
+      hero.textContent = 'Latest release · ' + release.tag_name;
+      version.textContent = 'Latest Release: ' + release.tag_name;
+      date.textContent = 'Released ' + new Intl.DateTimeFormat('en-GB', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      }).format(releaseDate);
+
+      if (installer) {
+        packageLabel.textContent = 'Windows Installer';
+        instructions.textContent = 'Download and run the Windows installer. Works on Windows 10/11 (x64).';
+        downloadLabel.textContent = 'Download Installer';
+      } else if (archive) {
+        packageLabel.textContent = 'Self-contained x64 ZIP';
+        instructions.textContent = 'Portable, no-install required. Download, unzip, and run. Works on Windows 10/11 (x64).';
+        downloadLabel.textContent = 'Download Self-contained ZIP';
+      } else {
+        packageLabel.textContent = 'Release assets on GitHub';
+        instructions.textContent = 'Open the latest GitHub release to choose an available download. Works on Windows 10/11 (x64).';
+        downloadLabel.textContent = 'View Release Assets';
+      }
+
+      download.href = asset ? asset.browser_download_url : releasePage;
+    })
+    .catch(function(error) {
+      console.error('Unable to load the latest Achievement Tracker release details.', error);
+      hero.textContent = 'Latest release on GitHub';
+      date.textContent = 'See GitHub for release date';
+      packageLabel.textContent = 'Release assets on GitHub';
+      instructions.textContent = 'Release details could not be loaded. Open GitHub Releases for the latest download.';
+      download.href = releasePage;
+      downloadLabel.textContent = 'View GitHub Releases';
+    });
 })();
 
 </script>

@@ -49,7 +49,8 @@ website/
 
 Edit `index.html` and replace:
 - `TAHIR-MIYA` → your GitHub username
-- The release version/date in the hero badge and download section
+
+The latest release version, publication date, and download type are loaded automatically from the GitHub Releases API. The page links directly to a setup `.exe` (or `.msi`) when available, otherwise to a `.zip`; if the API is unavailable, the releases page remains accessible as a fallback.
 
 ### Colors & Branding
 
