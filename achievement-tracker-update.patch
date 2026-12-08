@@ -1,322 +1,168 @@
-diff --git a/AchievementHealthService.cs b/AchievementHealthService.cs
-index 0d3a050..ef5d76a 100644
---- a/AchievementHealthService.cs
-+++ b/AchievementHealthService.cs
-@@ -21,6 +21,8 @@ namespace AchievementTracker
-         public string Message { get; set; } = "";
-         public AchievementHealthSeverity Severity { get; set; }
-         public bool CanRestoreFromBackup { get; set; }
-+        public string FixId { get; set; } = "";       // set on tracking checks that have a one-click fix
-+        public string FixLabel { get; set; } = "";    // the button text for that fix
-         public long FileLength { get; set; }
-         public DateTime FileLastWriteUtc { get; set; }
-     }
-diff --git a/GameHealthWindow.cs b/GameHealthWindow.cs
-index e89edb0..8e09398 100644
---- a/GameHealthWindow.cs
-+++ b/GameHealthWindow.cs
-@@ -34,7 +34,7 @@ namespace AchievementTracker
-             Theme.StyleWindow(this);
- 
-             Label title = MakeLabel(game.Name + " health", Theme.Title, Theme.Text, 24, 18);
--            Label intro = MakeLabel("Checks local Goldberg, game-matched GSE and CODEX/RUNE/FLT/TENOKE/OnlineFix data. Scanning never changes files.", Theme.Small, Theme.Muted, 24, 52);
-+            Label intro = MakeLabel("Checks tracking (names, progress, watchers) and the local achievement files. Scanning never changes files.", Theme.Small, Theme.Muted, 24, 52);
-             intro.SetBounds(24, 52, 712, 22);
-             summary = MakeLabel("", Theme.BodyStrong, Theme.Muted, 24, 82);
-             summary.SetBounds(24, 82, 712, 22);
-@@ -58,7 +58,7 @@ namespace AchievementTracker
- 
-             restoreButton = new FlatButton { Text = "Repair selected issue", Kind = ButtonKind.Primary, Enabled = false };
-             restoreButton.SetBounds(340, 478, 194, 38);
--            restoreButton.Click += async (s, e) => await RepairSelectedFileAsync();
-+            restoreButton.Click += async (s, e) => await OnRepairButtonAsync();
- 
-             FlatButton rescanButton = new FlatButton { Text = "Rescan", Kind = ButtonKind.Secondary };
-             rescanButton.SetBounds(544, 478, 92, 38);
-@@ -83,7 +83,7 @@ namespace AchievementTracker
-         private void RefreshReport()
-         {
-             restoreButton.Text = "Repair selected issue";
--            items = AchievementHealthService.Scan(game);
-+            items = TrackingHealthService.ScanAll(game);
-             fileList.BeginUpdate();
-             fileList.Items.Clear();
-             foreach (AchievementHealthItem item in items) fileList.Items.Add(item);
-@@ -114,9 +114,46 @@ namespace AchievementTracker
-         private void UpdateRestoreButton()
-         {
-             AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
-+            if (selected != null && selected.FixId.Length > 0)
-+            {
-+                restoreButton.Text = selected.FixLabel;   // a tracking fix: it does not touch the game's files
-+                restoreButton.Enabled = true;
-+                return;
-+            }
-+            restoreButton.Text = "Repair selected issue";
-             restoreButton.Enabled = selected?.CanRestoreFromBackup == true;
-         }
- 
-+        private async Task OnRepairButtonAsync()
-+        {
-+            AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
-+            if (selected == null || selected.FixId.Length == 0)
-+            {
-+                await RepairSelectedFileAsync();
-+                return;
-+            }
-+
-+            restoreButton.Enabled = false;
-+            switch (selected.FixId)
-+            {
-+                case TrackingHealthService.FixReloadNames:
-+                    restoreButton.Text = "Loading names...";
-+                    Program.TriggerDataDownload(new List<TrackedGame> { game }, owner.SavedApiKey);
-+                    await Task.Delay(4000);   // the download runs in the background
-+                    break;
-+                case TrackingHealthService.FixRebuildProgress:
-+                    restoreButton.Text = "Rebuilding...";
-+                    await Task.Run(() => Program.RebuildProgress(game.AppId));
-+                    break;
-+                case TrackingHealthService.FixRestartWatchers:
-+                    restoreButton.Text = "Restarting...";
-+                    Program.UpdateWatchers(owner.GetTrackedGames());
-+                    break;
-+            }
-+            if (IsDisposed) return;
-+            RefreshReport();
-+        }
-+
-         private async Task RepairSelectedFileAsync()
-         {
-             AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
-diff --git a/Program.cs b/Program.cs
-index d35d216..860f980 100644
---- a/Program.cs
-+++ b/Program.cs
-@@ -83,6 +83,90 @@ namespace AchievementTracker
-             return total > 0;
-         }
- 
-+        /// <summary>
-+        /// Reads a game's achievement files from scratch (the live state is not touched) and returns the keys
-+        /// of the unlocked achievements, plus how many files could be read. Used by Game Health.
-+        /// </summary>
-+        public static HashSet<string> ScanUnlockedFromFiles(string appId, out int filesRead)
-+        {
-+            HashSet<string> unlocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-+            int read = 0;
-+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-+
-+            void ReadJson(string file, bool onlyKnown)
-+            {
-+                try
-+                {
-+                    using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-+                    using var sr = new StreamReader(fs);
-+                    using JsonDocument doc = JsonDocument.Parse(sr.ReadToEnd());
-+                    if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
-+                    read++;
-+                    foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
-+                    {
-+                        if (ExtractAchievementStatus(prop.Value) &&
-+                            (!onlyKnown || achievementNames.ContainsKey(appId + "_" + prop.Name)))
-+                            unlocked.Add(appId + "_" + prop.Name);
-+                    }
-+                }
-+                catch { }
-+            }
-+
-+            foreach (string file in EmulatorSources.FindFilesNamed(Path.Combine(appData, "Goldberg SteamEmu Saves", appId), "achievements.json"))
-+                ReadJson(file, false);
-+
-+            try
-+            {
-+                string gseBase = Path.Combine(appData, "GSE Saves");
-+                if (Directory.Exists(gseBase))
-+                {
-+                    foreach (string dir in Directory.GetDirectories(gseBase))
-+                    {
-+                        string file = Path.Combine(dir, "achievements.json");
-+                        if (File.Exists(file)) ReadJson(file, true);
-+                    }
-+                }
-+            }
-+            catch { }
-+
-+            foreach (var empress in EmulatorSources.EmpressDirs(appId))
-+            {
-+                foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
-+                    ReadJson(file, false);
-+            }
-+
-+            foreach (var source in EmulatorSources.IniDirs(appId))
-+            {
-+                foreach (string file in FindAchievementFiles(source.Dir))
-+                {
-+                    try
-+                    {
-+                        var entries = AchievementIni.ReadWithTimes(file);
-+                        read++;
-+                        foreach (var entry in entries)
-+                        {
-+                            if (entry.Value.Unlocked) unlocked.Add(appId + "_" + entry.Key);
-+                        }
-+                    }
-+                    catch { }
-+                }
-+            }
-+
-+            filesRead = read;
-+            return unlocked;
-+        }
-+
-+        /// <summary>Forgets what the Library remembers for a game and counts again from the files. Shows no popups.</summary>
-+        public static void RebuildProgress(string appId)
-+        {
-+            string prefix = appId + "_";
-+            foreach (string key in previousState.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
-+                previousState.TryRemove(key, out _);
-+            foreach (string key in ScanUnlockedFromFiles(appId, out _))
-+                previousState[key] = true;
-+            NotifyProgressChanged();
-+        }
-+
-         static DateTime suppressAlertsUntil = DateTime.MinValue;
-         static bool AlertsSuppressed => DateTime.UtcNow < suppressAlertsUntil;
- 
-diff --git a/TrackingHealthService.cs b/TrackingHealthService.cs
+diff --git a/HealthDigest.cs b/HealthDigest.cs
 new file mode 100644
-index 0000000..51795df
+index 0000000..24fda83
 --- /dev/null
-+++ b/TrackingHealthService.cs
-@@ -0,0 +1,130 @@
++++ b/HealthDigest.cs
+@@ -0,0 +1,90 @@
 +using System;
++using System.Collections.Concurrent;
 +using System.Collections.Generic;
 +using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
 +
 +namespace AchievementTracker
 +{
 +    /// <summary>
-+    /// Answers "why is this game not tracked (right)?": are the achievement names loaded, does the Library
-+    /// count agree with the files, are the watchers running, are popups on, is the install folder known.
-+    /// Reading only: nothing is changed. Items that carry a FixId can be fixed with one button in the
-+    /// Game Health window; none of the fixes touch a game's own files.
++    /// Remembers which games currently have a tracking or file problem, so the Library can show a small
++    /// red mark on their tiles. It runs the Game Health scan quietly in the background, one game at a time,
++    /// and never more than once every few seconds. Scanning does not change any file.
 +    /// </summary>
-+    public static class TrackingHealthService
++    public static class HealthDigest
 +    {
-+        public const string FixReloadNames = "reload-names";
-+        public const string FixRebuildProgress = "rebuild-progress";
-+        public const string FixRestartWatchers = "restart-watchers";
++        private const int DelayMilliseconds = 4000;   // wait for bursts (several unlocks, a download) to settle
 +
-+        public static List<AchievementHealthItem> Run(TrackedGame game)
++        private static readonly ConcurrentDictionary<string, bool> problems = new ConcurrentDictionary<string, bool>();
++        private static Func<List<TrackedGame>>? provider;
++        private static int scheduled;
++        private static int running;
++
++        public static event EventHandler? Changed;
++
++        public static void Start(Func<List<TrackedGame>> gameProvider)
 +        {
-+            List<AchievementHealthItem> items = new List<AchievementHealthItem>();
-+            if (!uint.TryParse(game.AppId, out _)) return items;   // the file scan already reports an invalid App ID
-+
-+            // 1. achievement names (they come from Steam and are needed to count and show unlocks)
-+            bool hasNames = Program.GetProgress(game.AppId, out int libraryUnlocked, out int total) && total > 0;
-+            if (!hasNames)
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Names",
-+                    Message = "No achievement names are loaded, so unlocks cannot be counted or shown.",
-+                    Severity = AchievementHealthSeverity.Error,
-+                    FixId = FixReloadNames,
-+                    FixLabel = "Reload names"
-+                });
-+            }
-+            else
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Names",
-+                    Message = total + " achievement names are loaded.",
-+                    Severity = AchievementHealthSeverity.Healthy
-+                });
-+            }
-+
-+            // 2. does the Library count agree with what the files say right now?
-+            HashSet<string> fromFiles = Program.ScanUnlockedFromFiles(game.AppId, out int filesRead);
-+            if (filesRead > 0 && hasNames)
-+            {
-+                int fileUnlocked = fromFiles.Count(key => Program.achievementNames.ContainsKey(key));
-+                if (fileUnlocked != libraryUnlocked)
-+                {
-+                    items.Add(new AchievementHealthItem
-+                    {
-+                        Source = "Tracking  ·  Progress",
-+                        Message = "The Library counts " + libraryUnlocked + " unlocked, but the files show " + fileUnlocked + ".",
-+                        Severity = AchievementHealthSeverity.Error,
-+                        FixId = FixRebuildProgress,
-+                        FixLabel = "Rebuild progress"
-+                    });
-+                }
-+                else
-+                {
-+                    items.Add(new AchievementHealthItem
-+                    {
-+                        Source = "Tracking  ·  Progress",
-+                        Message = "The Library matches the files: " + libraryUnlocked + " of " + total + " unlocked.",
-+                        Severity = AchievementHealthSeverity.Healthy
-+                    });
-+                }
-+            }
-+
-+            // 3. watchers (they notice new unlocks)
-+            if (Program.ActiveWatcherCount == 0)
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Watchers",
-+                    Message = "No file watchers are running, so new unlocks would not be noticed.",
-+                    Severity = AchievementHealthSeverity.Error,
-+                    FixId = FixRestartWatchers,
-+                    FixLabel = "Restart watchers"
-+                });
-+            }
-+            else
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Watchers",
-+                    Message = "Watching for new unlocks.",
-+                    Severity = AchievementHealthSeverity.Healthy
-+                });
-+            }
-+
-+            // 4. popups
-+            AppSettings settings = AppSettings.Current;
-+            if (!settings.DesktopPopup && !settings.ObsOverlay && !settings.NativeWindowsNotifications)
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Popups",
-+                    Message = "Every popup type is turned off in Settings, so unlocks show nothing.",
-+                    Severity = AchievementHealthSeverity.Warning
-+                });
-+            }
-+
-+            // 5. play time needs the game's folder, or at least a matching name
-+            if (string.IsNullOrWhiteSpace(game.InstallDir))
-+            {
-+                items.Add(new AchievementHealthItem
-+                {
-+                    Source = "Tracking  ·  Play time",
-+                    Message = "Install folder unknown: play time is matched by name only. Use Detect from .exe in the Library.",
-+                    Severity = AchievementHealthSeverity.Warning
-+                });
-+            }
-+
-+            return items;
++            provider = gameProvider;
++            Request();
 +        }
 +
-+        /// <summary>Tracking checks first, then the file checks.</summary>
-+        public static List<AchievementHealthItem> ScanAll(TrackedGame game)
++        public static bool HasProblem(string appId) => problems.TryGetValue(appId, out bool bad) && bad;
++
++        /// <summary>Asks for a fresh scan soon. Many requests in a row become one scan.</summary>
++        public static void Request()
 +        {
-+            List<AchievementHealthItem> all = Run(game);
-+            all.AddRange(AchievementHealthService.Scan(game));
-+            return all;
++            if (provider == null) return;
++            if (Interlocked.Exchange(ref scheduled, 1) == 1) return;   // one is already waiting
++            _ = Task.Run(async () =>
++            {
++                await Task.Delay(DelayMilliseconds);
++                Interlocked.Exchange(ref scheduled, 0);
++                await ScanAsync();
++            });
++        }
++
++        private static async Task ScanAsync()
++        {
++            if (Interlocked.Exchange(ref running, 1) == 1) { Request(); return; }   // run again after the current scan
++            try
++            {
++                List<TrackedGame> games;
++                try
++                {
++                    games = provider?.Invoke().ToList() ?? new List<TrackedGame>();
++                }
++                catch (InvalidOperationException)
++                {
++                    return;   // the game list was being changed at that moment; the next request tries again
++                }
++                HashSet<string> ids = new HashSet<string>(games.Select(g => g.AppId));
++                foreach (string stale in problems.Keys.Where(k => !ids.Contains(k)).ToList())
++                    problems.TryRemove(stale, out _);
++
++                bool changed = false;
++                foreach (TrackedGame game in games)
++                {
++                    bool bad;
++                    try
++                    {
++                        bad = await Task.Run(() => TrackingHealthService.ScanAll(game)
++                            .Any(item => item.Severity == AchievementHealthSeverity.Error));
++                    }
++                    catch
++                    {
++                        continue;   // a scan that fails is not shown as a problem
++                    }
++                    bool before = HasProblem(game.AppId);
++                    problems[game.AppId] = bad;
++                    if (before != bad) changed = true;
++                }
++                if (changed) Changed?.Invoke(null, EventArgs.Empty);
++            }
++            finally
++            {
++                Interlocked.Exchange(ref running, 0);
++            }
 +        }
 +    }
 +}
+diff --git a/MainWindow.cs b/MainWindow.cs
+index 41ada61..3bcbbaf 100644
+--- a/MainWindow.cs
++++ b/MainWindow.cs
+@@ -187,6 +187,7 @@ namespace AchievementTracker
+                 try
+                 {
+                     if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); UpdateLibraryHero(); }));
++                    HealthDigest.Request();
+                 }
+                 catch { }
+             };
+@@ -202,6 +203,18 @@ namespace AchievementTracker
+                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
+             };
+ 
++            HealthDigest.Changed += (s, e) =>
++            {
++                // a game got (or lost) a problem mark
++                try
++                {
++                    if (IsHandleCreated && !IsDisposed)
++                        BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
++                }
++                catch { }
++            };
++            HealthDigest.Start(() => games.ToList());
++
+             SessionTracker.Changed += (s, e) =>
+             {
+                 // a game just closed: redraw the Library cards so the new play time shows
+@@ -681,6 +694,7 @@ namespace AchievementTracker
+                 if (selected == null) return;
+                 using (GameHealthWindow window = new GameHealthWindow(this, selected))
+                     window.ShowDialog(this);
++                HealthDigest.Request();
+             };
+ 
+             notificationSettingsButton = new FlatButton { Text = "Notification settings", Kind = ButtonKind.Secondary, Height = 36 };
+@@ -851,6 +865,7 @@ namespace AchievementTracker
+             viewButton.Visible = has;
+             removeButton.Visible = has;
+             healthButton.Visible = has;
++            healthButton.Text = game != null && HealthDigest.HasProblem(game.AppId) ? "Fix tracking problem" : "Check game health";
+             notificationSettingsButton.Visible = has;
+             savesCaption.Visible = has;
+             savesStatus.Visible = has;
+@@ -966,6 +981,16 @@ namespace AchievementTracker
+                 Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
+                 Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
+ 
++                // red mark when Game Health found a tracking or file problem
++                if (HealthDigest.HasProblem(Game.AppId))
++                {
++                    Rectangle mark = new Rectangle(cover.X + 8, cover.Y + 8, 22, 22);
++                    using (SolidBrush markFill = new SolidBrush(Theme.Danger))
++                        g.FillEllipse(markFill, mark);
++                    Theme.DrawText(g, "!", Theme.BodyStrong, Color.White, mark,
++                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
++                }
++
+                 // soft shade at the bottom of the cover so it blends into the card
+                 Rectangle shade = new Rectangle(cover.X, cover.Bottom - cover.Height / 2, cover.Width, cover.Height / 2);
+                 using (System.Drawing.Drawing2D.GraphicsPath coverPath = Theme.RoundedRect(cover, 8f))
+@@ -2085,6 +2110,7 @@ namespace AchievementTracker
+             repairButton.Click += (s, e) =>
+             {
+                 using (RepairCenterWindow window = new RepairCenterWindow(this)) window.ShowDialog(this);
++                HealthDigest.Request();
+             };
+ 
+             card.Controls.Add(title);

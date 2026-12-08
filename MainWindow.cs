@@ -187,6 +187,7 @@ namespace AchievementTracker
                 try
                 {
                     if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); UpdateLibraryHero(); }));
+                    HealthDigest.Request();
                 }
                 catch { }
             };
@@ -201,6 +202,18 @@ namespace AchievementTracker
             {
                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RefreshActivity)); } catch { }
             };
+
+            HealthDigest.Changed += (s, e) =>
+            {
+                // a game got (or lost) a problem mark
+                try
+                {
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke(new Action(() => { gameGrid.Invalidate(true); UpdateDetail(); }));
+                }
+                catch { }
+            };
+            HealthDigest.Start(() => games.ToList());
 
             SessionTracker.Changed += (s, e) =>
             {
@@ -682,6 +695,7 @@ namespace AchievementTracker
                 if (selected == null) return;
                 using (GameHealthWindow window = new GameHealthWindow(this, selected))
                     window.ShowDialog(this);
+                HealthDigest.Request();
             };
 
             notificationSettingsButton = new FlatButton { Text = "Notification settings", Kind = ButtonKind.Secondary, Height = 36 };
@@ -852,6 +866,7 @@ namespace AchievementTracker
             viewButton.Visible = has;
             removeButton.Visible = has;
             healthButton.Visible = has;
+            healthButton.Text = game != null && HealthDigest.HasProblem(game.AppId) ? "Fix tracking problem" : "Check game health";
             notificationSettingsButton.Visible = has;
             savesCaption.Visible = has;
             savesStatus.Visible = has;
@@ -966,6 +981,16 @@ namespace AchievementTracker
                 int coverHeight = Math.Min(112, Math.Max(86, (int)((Width - 16) * 0.4f)));
                 Rectangle cover = new Rectangle(8, 8, Math.Max(1, Width - 16), coverHeight);
                 Theme.DrawCover(g, cover, Game.Cover, Game.Name, Game.AppId, 8f);
+
+                // red mark when Game Health found a tracking or file problem
+                if (HealthDigest.HasProblem(Game.AppId))
+                {
+                    Rectangle mark = new Rectangle(cover.X + 8, cover.Y + 8, 22, 22);
+                    using (SolidBrush markFill = new SolidBrush(Theme.Danger))
+                        g.FillEllipse(markFill, mark);
+                    Theme.DrawText(g, "!", Theme.BodyStrong, Color.White, mark,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
 
                 // soft shade at the bottom of the cover so it blends into the card
                 Rectangle shade = new Rectangle(cover.X, cover.Bottom - cover.Height / 2, cover.Width, cover.Height / 2);
@@ -2086,6 +2111,7 @@ namespace AchievementTracker
             repairButton.Click += (s, e) =>
             {
                 using (RepairCenterWindow window = new RepairCenterWindow(this)) window.ShowDialog(this);
+                HealthDigest.Request();
             };
 
             card.Controls.Add(title);

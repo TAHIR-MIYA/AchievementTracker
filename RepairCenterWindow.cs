@@ -130,13 +130,16 @@ namespace AchievementTracker
             Entry entry = new Entry { Game = game };
             try
             {
-                List<AchievementHealthItem> items = AchievementHealthService.Scan(game);
+                // tracking checks (names, progress, watchers...) and the achievement file checks
+                List<AchievementHealthItem> items = TrackingHealthService.ScanAll(game);
                 entry.Errors = items.Count(i => i.Severity == AchievementHealthSeverity.Error);
                 entry.Warnings = items.Count(i => i.Severity == AchievementHealthSeverity.Warning);
-                entry.Healthy = items.Count(i => i.Severity == AchievementHealthSeverity.Healthy);
+                // "Healthy" counts readable achievement files only, not the tracking checks
+                entry.Healthy = items.Count(i => i.Severity == AchievementHealthSeverity.Healthy &&
+                                                 !i.Source.StartsWith("Tracking", StringComparison.Ordinal));
 
                 if (entry.Errors > 0)
-                    entry.Detail = items.First(i => i.Severity == AchievementHealthSeverity.Error).Message;
+                    entry.Detail = items.First(i => i.Severity == AchievementHealthSeverity.Error).Message;   // tracking problems come first
                 else if (entry.Healthy > 0)
                     entry.Detail = entry.Healthy + (entry.Healthy == 1 ? " achievement file is readable." : " achievement files are readable.");
                 else
