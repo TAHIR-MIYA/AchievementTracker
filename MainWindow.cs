@@ -424,6 +424,7 @@ namespace AchievementTracker
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            LayoutHeader();
             if (!overlayHotkeyRegistered && !overlayHotkeyWarningShown)
             {
                 overlayHotkeyWarningShown = true;

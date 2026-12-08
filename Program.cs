@@ -83,6 +83,90 @@ namespace AchievementTracker
             return total > 0;
         }
 
+        /// <summary>
+        /// Reads a game's achievement files from scratch (the live state is not touched) and returns the keys
+        /// of the unlocked achievements, plus how many files could be read. Used by Game Health.
+        /// </summary>
+        public static HashSet<string> ScanUnlockedFromFiles(string appId, out int filesRead)
+        {
+            HashSet<string> unlocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int read = 0;
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+            void ReadJson(string file, bool onlyKnown)
+            {
+                try
+                {
+                    using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var sr = new StreamReader(fs);
+                    using JsonDocument doc = JsonDocument.Parse(sr.ReadToEnd());
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+                    read++;
+                    foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+                    {
+                        if (ExtractAchievementStatus(prop.Value) &&
+                            (!onlyKnown || achievementNames.ContainsKey(appId + "_" + prop.Name)))
+                            unlocked.Add(appId + "_" + prop.Name);
+                    }
+                }
+                catch { }
+            }
+
+            foreach (string file in EmulatorSources.FindFilesNamed(Path.Combine(appData, "Goldberg SteamEmu Saves", appId), "achievements.json"))
+                ReadJson(file, false);
+
+            try
+            {
+                string gseBase = Path.Combine(appData, "GSE Saves");
+                if (Directory.Exists(gseBase))
+                {
+                    foreach (string dir in Directory.GetDirectories(gseBase))
+                    {
+                        string file = Path.Combine(dir, "achievements.json");
+                        if (File.Exists(file)) ReadJson(file, true);
+                    }
+                }
+            }
+            catch { }
+
+            foreach (var empress in EmulatorSources.EmpressDirs(appId))
+            {
+                foreach (string file in EmulatorSources.FindFilesNamed(empress.Dir, "achievements.json"))
+                    ReadJson(file, false);
+            }
+
+            foreach (var source in EmulatorSources.IniDirs(appId))
+            {
+                foreach (string file in FindAchievementFiles(source.Dir))
+                {
+                    try
+                    {
+                        var entries = AchievementIni.ReadWithTimes(file);
+                        read++;
+                        foreach (var entry in entries)
+                        {
+                            if (entry.Value.Unlocked) unlocked.Add(appId + "_" + entry.Key);
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            filesRead = read;
+            return unlocked;
+        }
+
+        /// <summary>Forgets what the Library remembers for a game and counts again from the files. Shows no popups.</summary>
+        public static void RebuildProgress(string appId)
+        {
+            string prefix = appId + "_";
+            foreach (string key in previousState.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+                previousState.TryRemove(key, out _);
+            foreach (string key in ScanUnlockedFromFiles(appId, out _))
+                previousState[key] = true;
+            NotifyProgressChanged();
+        }
+
         static DateTime suppressAlertsUntil = DateTime.MinValue;
         static bool AlertsSuppressed => DateTime.UtcNow < suppressAlertsUntil;
 

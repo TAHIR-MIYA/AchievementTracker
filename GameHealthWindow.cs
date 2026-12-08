@@ -34,7 +34,7 @@ namespace AchievementTracker
             Theme.StyleWindow(this);
 
             Label title = MakeLabel(game.Name + " health", Theme.Title, Theme.Text, 24, 18);
-            Label intro = MakeLabel("Checks local Goldberg, game-matched GSE and CODEX/RUNE/FLT/TENOKE/OnlineFix data. Scanning never changes files.", Theme.Small, Theme.Muted, 24, 52);
+            Label intro = MakeLabel("Checks tracking (names, progress, watchers) and the local achievement files. Scanning never changes files.", Theme.Small, Theme.Muted, 24, 52);
             intro.SetBounds(24, 52, 712, 22);
             summary = MakeLabel("", Theme.BodyStrong, Theme.Muted, 24, 82);
             summary.SetBounds(24, 82, 712, 22);
@@ -58,7 +58,7 @@ namespace AchievementTracker
 
             restoreButton = new FlatButton { Text = "Repair selected issue", Kind = ButtonKind.Primary, Enabled = false };
             restoreButton.SetBounds(340, 478, 194, 38);
-            restoreButton.Click += async (s, e) => await RepairSelectedFileAsync();
+            restoreButton.Click += async (s, e) => await OnRepairButtonAsync();
 
             FlatButton rescanButton = new FlatButton { Text = "Rescan", Kind = ButtonKind.Secondary };
             rescanButton.SetBounds(544, 478, 92, 38);
@@ -83,7 +83,7 @@ namespace AchievementTracker
         private void RefreshReport()
         {
             restoreButton.Text = "Repair selected issue";
-            items = AchievementHealthService.Scan(game);
+            items = TrackingHealthService.ScanAll(game);
             fileList.BeginUpdate();
             fileList.Items.Clear();
             foreach (AchievementHealthItem item in items) fileList.Items.Add(item);
@@ -114,7 +114,44 @@ namespace AchievementTracker
         private void UpdateRestoreButton()
         {
             AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
+            if (selected != null && selected.FixId.Length > 0)
+            {
+                restoreButton.Text = selected.FixLabel;   // a tracking fix: it does not touch the game's files
+                restoreButton.Enabled = true;
+                return;
+            }
+            restoreButton.Text = "Repair selected issue";
             restoreButton.Enabled = selected?.CanRestoreFromBackup == true;
+        }
+
+        private async Task OnRepairButtonAsync()
+        {
+            AchievementHealthItem? selected = fileList.SelectedItem as AchievementHealthItem;
+            if (selected == null || selected.FixId.Length == 0)
+            {
+                await RepairSelectedFileAsync();
+                return;
+            }
+
+            restoreButton.Enabled = false;
+            switch (selected.FixId)
+            {
+                case TrackingHealthService.FixReloadNames:
+                    restoreButton.Text = "Loading names...";
+                    Program.TriggerDataDownload(new List<TrackedGame> { game }, owner.SavedApiKey);
+                    await Task.Delay(4000);   // the download runs in the background
+                    break;
+                case TrackingHealthService.FixRebuildProgress:
+                    restoreButton.Text = "Rebuilding...";
+                    await Task.Run(() => Program.RebuildProgress(game.AppId));
+                    break;
+                case TrackingHealthService.FixRestartWatchers:
+                    restoreButton.Text = "Restarting...";
+                    Program.UpdateWatchers(owner.GetTrackedGames());
+                    break;
+            }
+            if (IsDisposed) return;
+            RefreshReport();
         }
 
         private async Task RepairSelectedFileAsync()

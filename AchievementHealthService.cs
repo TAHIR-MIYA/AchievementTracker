@@ -21,6 +21,8 @@ namespace AchievementTracker
         public string Message { get; set; } = "";
         public AchievementHealthSeverity Severity { get; set; }
         public bool CanRestoreFromBackup { get; set; }
+        public string FixId { get; set; } = "";       // set on tracking checks that have a one-click fix
+        public string FixLabel { get; set; } = "";    // the button text for that fix
         public long FileLength { get; set; }
         public DateTime FileLastWriteUtc { get; set; }
     }
